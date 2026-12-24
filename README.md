@@ -17,6 +17,9 @@ La localisation du client exige HTTPS (fourni par Render).
 2. Lui envoyer son lien privé ; il ajoute ses plats.
 3. Commander depuis l'accueil, puis accepter la commande avec le lien du cuisinier.
 
+## Démo rapide (sans base de données)
+`npm install`, puis `npm run demo`, et ouvrir http://localhost:3000.
+
 ## En local
 `npm install`, copier `.env.example` vers `.env`, puis `node --env-file=.env src/server.js`.
 Il faut un PostgreSQL (local ou Neon). Tests : `npm test`.
