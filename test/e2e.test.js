@@ -9,7 +9,7 @@ test('parcours complet : cuisinier, menu, commande, acceptation, ramassage', asy
   await db.exec(fs.readFileSync('schema.sql', 'utf8'));
   const config = { baseUrl: 'http://127.0.0.1:4321', adminPassword: 'mot-de-passe-test', ordersPerHour: 2, leadHours: 3, timeZone: 'America/Toronto' };
   let notified = 0;
-  const server = createApp({ db, config, notify: async () => { notified++; } }).listen(4321);
+  const server = createApp({ db, config, notify: async () => { notified++; }, geocode: async a => (a.includes('Secrète') ? [45.5699, -73.692] : null) }).listen(4321);
   const auth = { authorization: 'Basic ' + Buffer.from('a:mot-de-passe-test').toString('base64') };
   const get = (p, headers) => fetch(config.baseUrl + p, { headers });
   const post = (p, data = {}, headers = {}) => fetch(config.baseUrl + p, { method: 'POST', redirect: 'manual', headers, body: new URLSearchParams(data) });
@@ -21,6 +21,9 @@ test('parcours complet : cuisinier, menu, commande, acceptation, ramassage', asy
     await post('/admin/cuisinier', { ...data, position: '45.428731, -75.713364' }, auth);
     const cook = await row('SELECT * FROM cooks');
     assert.equal(cook.lat, 45.43);
+    await post('/admin/cuisinier', { ...data, name: 'Auto', position: '' }, auth);
+    assert.equal((await row("SELECT lat FROM cooks WHERE name='Auto'")).lat, 45.57, 'position trouvée par l’adresse');
+    assert.equal((await post('/admin/cuisinier', { ...data, pickup_address: 'inconnue', position: '' }, auth)).status, 400);
     await post(`/c/${cook.token}/plat`, { name: 'Thiéboudienne', price: '18.50' });
     const home = await (await get('/?q=thié')).text();
     assert.ok(home.includes('Awa &lt;script&gt;x') && home.includes('data-lat="45.43"'));

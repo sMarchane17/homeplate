@@ -62,7 +62,8 @@ ${button(`/admin/cuisinier/${c.id}/toggle`, c.active ? 'Désactiver' : 'Activer'
 <form method="post" action="/admin/cuisinier"><h3>Ajouter un cuisinier vérifié</h3>
 ${field('Nom', 'name', 'required')}${field('Spécialité', 'specialty', 'required')}${field('Ville', 'city', 'required')}
 ${field('Quartier', 'neighborhood')}${field('Adresse de ramassage', 'pickup_address', 'required')}
-${field('Position (copiée de Google Maps)', 'position', 'required placeholder="45.4287, -75.7134"')}
+${field('Position (facultatif : trouvée à partir de l’adresse)', 'position', 'placeholder="45.57, -73.69"')}
+<p><small>Recherche d’adresse : © les contributeurs d’OpenStreetMap.</small></p>
 ${field('Courriel', 'email', 'type="email" required')}${field('Courriel ou téléphone Interac (facultatif)', 'interac')}${field('N° de permis ou preuve de l’avis à la santé publique', 'permit', 'required')}
 <button>Ajouter</button></form>
 <h2>Commandes récentes</h2>${orders.map(o => `<div class="row"><div>n° ${o.id} · ${esc(o.cook_name)} · ${money(o.total_cents)} · ${STATUS[o.status]}</div></div>`).join('')}`);

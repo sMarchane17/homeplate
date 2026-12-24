@@ -13,7 +13,7 @@ Le client paie le cuisinier directement (Interac ou au ramassage). L'application
 La localisation du client exige HTTPS (fourni par Render).
 
 ## Essai
-1. Sur `/admin` (nom d'utilisateur libre), ajouter un cuisinier. Pour la position : clic droit sur Google Maps, copier les coordonnées.
+1. Sur `/admin` (nom d'utilisateur libre), ajouter un cuisinier. La position est trouvée à partir de l'adresse (OpenStreetMap) ; sinon, la saisir à la main.
 2. Lui envoyer son lien privé ; il ajoute ses plats.
 3. Commander depuis l'accueil, puis accepter la commande avec le lien du cuisinier.
 

@@ -1,6 +1,7 @@
 import express from 'express';
 import crypto from 'node:crypto';
 import * as views from './views.js';
+import { geocode as osm } from './geocode.js';
 
 const newToken = () => crypto.randomBytes(24).toString('base64url');
 const clean = (v, max = 200) => String(v ?? '').trim().slice(0, max);
@@ -9,7 +10,7 @@ const wrap = fn => (req, res, next) => fn(req, res, next).catch(next);
 const localTime = (date, timeZone) => new Intl.DateTimeFormat('sv-SE', { timeZone, dateStyle: 'short', timeStyle: 'short' }).format(date).replace(' ', 'T');
 const same = (a, b) => crypto.timingSafeEqual(crypto.createHash('sha256').update(a).digest(), crypto.createHash('sha256').update(b).digest());
 
-export function createApp({ db, config, notify = async () => {} }) {
+export function createApp({ db, config, notify = async () => {}, geocode = osm }) {
   const app = express();
   const one = async (sql, p) => (await db.query(sql, p)).rows[0];
   const all = async (sql, p) => (await db.query(sql, p)).rows;
@@ -134,10 +135,16 @@ export function createApp({ db, config, notify = async () => {} }) {
   admin.post('/cuisinier', wrap(async (req, res) => {
     const keys = ['name', 'specialty', 'city', 'neighborhood', 'pickup_address', 'email', 'permit'];
     const values = keys.map(k => clean(req.body[k]));
-    const position = clean(req.body.position, 60).match(/^\(?\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)?$/);
-    const [lat, lng] = position ? [Number(position[1]), Number(position[2])] : [NaN, NaN];
+    const typed = clean(req.body.position, 60);
+    const position = typed.match(/^\(?\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)?$/);
+    let [lat, lng] = position ? [Number(position[1]), Number(position[2])] : [NaN, NaN];
+    const [, , city, , address] = values;
+    if (!typed && address && city) {
+      const found = await geocode(address, city).catch(e => { console.error(e.message); return null; });
+      if (found) [lat, lng] = found;
+    }
     if (keys.some((k, i) => k !== 'neighborhood' && !values[i]) || !(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) {
-      return res.status(400).send(views.message('Champs invalides', 'Remplissez les champs obligatoires et la position (ex. 45.4287, -75.7134).'));
+      return res.status(400).send(views.message('Champs invalides', 'Remplissez les champs obligatoires. Si l’adresse n’est pas trouvée, ajoutez la position (ex. 45.57, -73.69).'));
     }
     // Arrondi à environ 1 km : le domicile exact n’est pas rendu public.
     const round = n => Math.round(n * 100) / 100;
