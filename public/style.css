@@ -53,3 +53,4 @@ fieldset{border:1px solid var(--line);border-radius:14px;margin:14px 0;padding:1
 .steps{display:flex;list-style:none;padding:0;gap:6px}.steps li{flex:1;border-top:6px solid var(--line);padding-top:6px;font-size:.82rem;color:var(--muted)}.steps li.on{border-color:var(--brand);color:var(--ink);font-weight:700}
 .empty{text-align:center;padding:40px 16px;color:var(--muted)}.empty div{font-size:3rem}summary{cursor:pointer;margin-top:24px;font-weight:600}
 @media(max-width:780px){.order-layout{grid-template-columns:minmax(0,1fr)}.summary{position:static}.two{grid-template-columns:1fr}header{position:static}}
+.test-banner{margin:0;padding:6px 12px;text-align:center;background:#2a201b;color:#ffd76a;font-size:.85rem;font-weight:700}

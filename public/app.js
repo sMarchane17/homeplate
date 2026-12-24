@@ -77,3 +77,4 @@ $('#near')?.addEventListener('click', () => {
     say('Les plus proches en premier.');
   }, () => say('Position refusée ou introuvable.'), { timeout: 10000 });
 });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

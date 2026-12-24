@@ -27,20 +27,31 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
   const secure = config.baseUrl.startsWith('https:');
   const orderLimit = limiter(config.ordersPerHour, 3600e3);
   const loginLimit = limiter(10, 15 * 60e3);
+  const accountLimit = limiter(8, 15 * 60e3);
+  // Comparé quand le courriel n'existe pas, pour que la durée de réponse ne le révèle pas.
+  const dummyHash = hashPassword(newToken());
+  const audit = (action, target) => db.query('INSERT INTO audit_log (action, target) VALUES ($1,$2)', [action, String(target)]);
   const signupLimit = limiter(10, 3600e3);
   const resetLimit = limiter(5, 3600e3);
   // Un courriel qui échoue ne doit jamais bloquer une commande.
   const email = (to, subject, text) => mail({ to, subject, text }).catch(e => console.error('Courriel non envoyé :', e.message));
   const now = () => localTime(new Date(), config.timeZone);
   const minPickup = () => localTime(new Date(Date.now() + config.leadHours * 3600e3), config.timeZone);
-  const send = (req, res, view, data = {}, status = 200) => res.status(status).send(view({ ...data, user: req.user, path: (req.baseUrl + req.path).replace(/(.)\/$/, '$1') }));
+  const send = (req, res, view, data = {}, status = 200) => {
+    if (req.user) res.set('Cache-Control', 'no-store');
+    res.status(status).send(view({ ...data, user: req.user, testEnv: config.testEnv, path: (req.baseUrl + req.path).replace(/(.)\/$/, '$1') }));
+  };
   const message = (req, res, title, text, status = 200) => send(req, res, views.message, { title, text }, status);
   const notFound = (req, res) => message(req, res, 'Introuvable', 'Cette page n’existe pas.', 404);
 
   app.set('trust proxy', 1);
   app.use((req, res, next) => {
     res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin',
-      'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'" });
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+      'Permissions-Policy': 'geolocation=(self), camera=(), microphone=()' });
+    if (secure) res.set('Strict-Transport-Security', 'max-age=31536000');
+    if (config.testEnv) res.set('X-Robots-Tag', 'noindex');
+    if (req.method === 'POST' && req.get('sec-fetch-site') === 'cross-site') return res.status(403).send('Origine refusée');
     const origin = req.get('origin');
     if (req.method === 'POST' && origin && origin !== new URL(config.baseUrl).origin) return res.status(403).send('Origine refusée');
     next();
@@ -62,23 +73,24 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
   };
 
   // Photos : gardées dans la base (le disque de l'hébergeur est effacé à chaque déploiement).
-  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 3 * 1024 * 1024, files: 1, fields: 80, fieldSize: 2000 } }).single('photo');
-  const savePhoto = async file => {
+  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 3 * 1024 * 1024, files: 2, fields: 80, fieldSize: 2000 } }).fields([{ name: 'photo', maxCount: 1 }, { name: 'permit_doc', maxCount: 1 }]);
+  const fileOf = (req, name) => req.files?.[name]?.[0];
+  const savePhoto = async (file, hidden = false) => {
     const mime = file && imageType(file.buffer);
-    return mime ? (await one('INSERT INTO photos (mime, data) VALUES ($1,$2) RETURNING id', [mime, file.buffer])).id : null;
+    return mime ? (await one('INSERT INTO photos (mime, data, private) VALUES ($1,$2,$3) RETURNING id', [mime, file.buffer, hidden])).id : null;
   };
   app.get('/photo/:id', wrap(async (req, res) => {
-    const p = await one('SELECT mime, data FROM photos WHERE id=$1', [id(req.params.id)]);
+    const p = await one('SELECT mime, data FROM photos WHERE id=$1 AND NOT private', [id(req.params.id)]);
     if (!p) return notFound(req, res);
     res.set('Cache-Control', 'public, max-age=31536000, immutable').type(p.mime).send(Buffer.from(p.data));
   }));
 
   // ---------- Comptes ----------
-  const startSession = async (res, userId) => {
+  const startSession = async (res, userId, hours = 720) => {
     const token = newToken();
     await db.query(`DELETE FROM sessions WHERE expires_at < now()`);
-    await db.query(`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1,$2, now() + interval '30 days')`, [sha(token), userId]);
-    res.cookie('session', token, { httpOnly: true, sameSite: 'lax', secure, maxAge: 30 * 86400e3 });
+    await db.query(`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1,$2, now() + make_interval(hours => $3::int))`, [sha(token), userId, hours]);
+    res.cookie('session', token, { httpOnly: true, sameSite: 'lax', secure, maxAge: hours * 3600e3 });
   };
   const home = user => ({ admin: '/admin', cook: '/cuisine', client: '/' })[user.role];
 
@@ -87,7 +99,7 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
     const email = clean(req.body.email, 120).toLowerCase(), password = String(req.body.password || '').slice(0, 200);
     const next = safePath(req.body.suite);
     const fail = error => send(req, res, views.login, { next, error, email }, 400);
-    if (!loginLimit(req.ip)) return fail('Trop d’essais. Réessayez dans 15 minutes.');
+    if (!loginLimit(req.ip) || !accountLimit(email)) return fail('Trop d’essais. Réessayez dans 15 minutes.');
     let user;
     if (email === 'admin') {
       if (same(password, config.adminPassword)) {
@@ -96,10 +108,11 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
       }
     } else {
       const found = await one('SELECT * FROM users WHERE email=$1', [email]);
-      if (found && await checkPassword(password, found.password_hash)) user = found;
+      const valid = await checkPassword(password, found?.password_hash || await dummyHash);
+      if (found && valid) user = found;
     }
     if (!user) return fail('Courriel ou mot de passe incorrect.');
-    await startSession(res, user.id);
+    await startSession(res, user.id, user.role === 'admin' ? 8 : 720);
     res.redirect(303, next || home(user));
   }));
   app.post('/deconnexion', wrap(async (req, res) => {
@@ -148,10 +161,12 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
   const readProfile = async (body, previous) => {
     const p = {
       name: clean(body.cook_name, 80), city: clean(body.city, 60), neighborhood: clean(body.neighborhood, 60),
-      pickup_address: clean(body.pickup_address), permit: clean(body.permit), interac: clean(body.interac, 120), bio: clean(body.bio, 600),
+      pickup_address: clean(body.pickup_address), permit: clean(body.permit), training: clean(body.training, 80), permit_expires: clean(body.permit_expires, 10), interac: clean(body.interac, 120), bio: clean(body.bio, 600),
       tags: uniq(list(body.tags).filter(t => TAGS.includes(t))),
     };
     if (!p.name || !p.city || !p.pickup_address || !p.permit) return { error: 'Remplissez tous les champs obligatoires.' };
+    if (!p.training) return { error: 'Indiquez le numéro d’attestation de formation en hygiène et salubrité.' };
+    if (!/^\d{4}-\d\d-\d\d$/.test(p.permit_expires) || p.permit_expires < now().slice(0, 10)) return { error: 'Indiquez la date d’expiration d’un permis encore valide.' };
     if (!p.tags.length) return { error: 'Choisissez au moins une spécialité.' };
     if (previous && previous.pickup_address === p.pickup_address && previous.city === p.city) Object.assign(p, { lat: previous.lat, lng: previous.lng });
     else {
@@ -184,32 +199,34 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
       [role, name, email, phone, await hashPassword(password)]);
     if (profile) {
       const p = profile;
-      await db.query(`INSERT INTO cooks (user_id, email, name, specialty, city, neighborhood, pickup_address, permit, interac, bio, tags, lat, lng)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-        [user.id, email, p.name, p.specialty, p.city, p.neighborhood, p.pickup_address, p.permit, p.interac, p.bio, p.tags, p.lat, p.lng]);
+      await db.query(`INSERT INTO cooks (user_id, email, name, specialty, city, neighborhood, pickup_address, permit, interac, bio, tags, lat, lng, training, permit_expires)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+        [user.id, email, p.name, p.specialty, p.city, p.neighborhood, p.pickup_address, p.permit, p.interac, p.bio, p.tags, p.lat, p.lng, p.training, p.permit_expires]);
     }
     await startSession(res, user.id);
     res.redirect(303, next || home(user));
   }));
 
   // ---------- Public et client ----------
-  const visible = 'c.active AND c.approved';
+  // La date est produite par le serveur (format fixe), jamais par l'utilisateur.
+  const visible = () => `c.active AND c.approved AND NOT c.paused AND (c.permit_expires='' OR c.permit_expires >= '${now().slice(0, 10)}')`;
   app.get('/', wrap(async (req, res) => {
     const city = clean(req.query.ville, 60), q = clean(req.query.q, 60), tag = clean(req.query.tag, 40);
-    const cooks = await all(`SELECT c.*, (SELECT count(*) FROM dishes d WHERE d.cook_id=c.id AND d.available)::int AS dish_count,
+    const cooks = await all(`SELECT c.*, (SELECT round(avg(rating),1) FROM reviews r WHERE r.cook_id=c.id) AS rating, (SELECT count(*) FROM dishes d WHERE d.cook_id=c.id AND d.available)::int AS dish_count,
       (SELECT d.photo_id FROM dishes d WHERE d.cook_id=c.id AND d.available AND d.photo_id IS NOT NULL ORDER BY d.id DESC LIMIT 1) AS dish_photo
-      FROM cooks c WHERE ${visible} AND ($1='' OR c.city=$1) AND ($3='' OR $3 = ANY(c.tags))
+      FROM cooks c WHERE ${visible()} AND ($1='' OR c.city=$1) AND ($3='' OR $3 = ANY(c.tags))
       AND ($2='' OR c.name ILIKE '%'||$2||'%' OR c.specialty ILIKE '%'||$2||'%' OR EXISTS (SELECT 1 FROM dishes d WHERE d.cook_id=c.id AND d.available
         AND (d.name ILIKE '%'||$2||'%' OR array_to_string(d.ingredients, ' ') ILIKE '%'||$2||'%')))
       ORDER BY dish_count DESC, c.name`, [city, q, tag]);
-    const cities = (await all(`SELECT DISTINCT c.city FROM cooks c WHERE ${visible} ORDER BY c.city`)).map(r => r.city);
+    const cities = (await all(`SELECT DISTINCT c.city FROM cooks c WHERE ${visible()} ORDER BY c.city`)).map(r => r.city);
     send(req, res, views.home, { cooks, cities, city, q, tag });
   }));
 
-  const findCook = cookId => one(`SELECT c.* FROM cooks c WHERE c.id=$1 AND ${visible}`, [cookId]);
+  const findCook = cookId => one(`SELECT c.* FROM cooks c WHERE c.id=$1 AND ${visible()}`, [cookId]);
   const showMenu = async (req, res, cook, error) => {
     const dishes = await all('SELECT * FROM dishes WHERE cook_id=$1 AND available ORDER BY id', [cook.id]);
-    send(req, res, views.menu, { cook, dishes, minPickup: minPickup(), error }, error ? 400 : 200);
+    const reviews = await all('SELECT rating, comment FROM reviews WHERE cook_id=$1 ORDER BY created_at DESC LIMIT 20', [cook.id]);
+    send(req, res, views.menu, { cook, dishes, reviews, minPickup: minPickup(), error }, error ? 400 : 200);
   };
   app.get('/cuisinier/:id', wrap(async (req, res) => {
     const cook = await findCook(id(req.params.id));
@@ -226,6 +243,9 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
     if (!items.length) return showMenu(req, res, cook, 'Choisissez au moins un plat.');
     if (!phone) return showMenu(req, res, cook, 'Indiquez votre téléphone.');
     if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(pickup) || pickup < minPickup()) return showMenu(req, res, cook, `Choisissez un ramassage au moins ${config.leadHours} h à l’avance.`);
+    if (pickup > localTime(new Date(Date.now() + 30 * 86400e3), config.timeZone)) return showMenu(req, res, cook, 'Choisissez un ramassage dans les 30 prochains jours.');
+    const waiting = await one(`SELECT count(*)::int AS n FROM orders WHERE client_id=$1 AND status='new'`, [req.user.id]);
+    if (waiting.n >= 3) return showMenu(req, res, cook, 'Vous avez déjà 3 commandes en attente.');
     if (!orderLimit(req.user.id)) return showMenu(req, res, cook, 'Trop de commandes. Réessayez plus tard.');
     const total = items.reduce((t, i) => t + i.price_cents * i.qty, 0);
     const token = newToken();
@@ -247,7 +267,36 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
   app.get('/commande/:token', wrap(async (req, res) => {
     const order = await one('SELECT o.*, c.name AS cook_name, c.pickup_address, c.city, c.interac FROM orders o JOIN cooks c ON c.id=o.cook_id WHERE public_token=$1', [req.params.token]);
     if (!order) return notFound(req, res);
-    send(req, res, views.order, { order: (await withItems([order]))[0] });
+    const report = await one('SELECT * FROM reports WHERE order_id=$1', [order.id]);
+    const review = await one('SELECT * FROM reviews WHERE order_id=$1', [order.id]);
+    const mine = Boolean(req.user) && req.user.id === order.client_id;
+    send(req, res, views.order, { order: (await withItems([order]))[0], report, review, mine });
+  }));
+  const myOrder = req => one('SELECT * FROM orders WHERE public_token=$1 AND client_id=$2', [req.params.token, req.user.id]);
+  const anyone = only('client', 'cook', 'admin');
+  app.post('/commande/:token/annuler', anyone, wrap(async (req, res) => {
+    const o = await myOrder(req);
+    if (!o) return notFound(req, res);
+    await db.query(`UPDATE orders SET status='refused' WHERE id=$1 AND status='new'`, [o.id]);
+    res.redirect(303, `/commande/${o.public_token}`);
+  }));
+  app.post('/commande/:token/signaler', anyone, wrap(async (req, res) => {
+    const o = await myOrder(req);
+    const kind = ['sante', 'non_remis', 'remboursement', 'autre'].includes(req.body.kind) ? req.body.kind : 'autre';
+    const details = clean(req.body.details, 1000);
+    if (!o || o.status === 'new') return notFound(req, res);
+    if (details) {
+      await db.query('INSERT INTO reports (order_id, kind, details) VALUES ($1,$2,$3) ON CONFLICT (order_id) DO NOTHING', [o.id, kind, details]);
+      if (config.contactEmail) await email(config.contactEmail, `Signalement (${kind}), commande n° ${o.id}`, `${config.baseUrl}/admin`);
+    }
+    res.redirect(303, `/commande/${o.public_token}`);
+  }));
+  app.post('/commande/:token/avis', anyone, wrap(async (req, res) => {
+    const o = await myOrder(req);
+    const rating = Number(req.body.rating);
+    if (!o || o.status !== 'done' || !Number.isInteger(rating) || rating < 1 || rating > 5) return notFound(req, res);
+    await db.query('INSERT INTO reviews (order_id, cook_id, rating, comment) VALUES ($1,$2,$3,$4) ON CONFLICT (order_id) DO NOTHING', [o.id, o.cook_id, rating, clean(req.body.comment, 500)]);
+    res.redirect(303, `/commande/${o.public_token}`);
   }));
   app.get('/mes-commandes', only('client', 'cook', 'admin'), wrap(async (req, res) => {
     const orders = await all('SELECT o.*, c.name AS cook_name FROM orders o JOIN cooks c ON c.id=o.cook_id WHERE o.client_id=$1 ORDER BY o.id DESC LIMIT 50', [req.user.id]);
@@ -295,8 +344,9 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
     const cents = Math.round(Number(String(req.body.price || '').replace(',', '.')) * 100);
     const ingredients = uniq(list(req.body.ingredients).map(i => clean(i, 40)).filter(Boolean)).slice(0, 30);
     if (!name || !(cents >= 100 && cents <= 50000)) return showDishes(req, res, { error: 'Indiquez un nom et un prix entre 1 $ et 500 $.' });
-    if (req.file && !imageType(req.file.buffer)) return showDishes(req, res, { error: 'La photo doit être en JPEG, PNG ou WebP.' });
-    const photo = await savePhoto(req.file);
+    const file = fileOf(req, 'photo');
+    if (file && !imageType(file.buffer)) return showDishes(req, res, { error: 'La photo doit être en JPEG, PNG ou WebP.' });
+    const photo = await savePhoto(file);
     if (dishId) {
       await db.query('UPDATE dishes SET name=$1, description=$2, price_cents=$3, ingredients=$4, photo_id=COALESCE($5, photo_id) WHERE id=$6 AND cook_id=$7',
         [name, description, cents, ingredients, photo, dishId, req.cook.id]);
@@ -313,17 +363,23 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
     res.redirect(303, '/cuisine/plats');
   }));
 
+  kitchen.post('/pause', wrap(async (req, res) => {
+    await db.query('UPDATE cooks SET paused = NOT paused WHERE id=$1', [req.cook.id]);
+    res.redirect(303, '/cuisine');
+  }));
+
   kitchen.get('/profil', (req, res) => send(req, res, views.kitchenProfile, { cook: req.cook, values: { ...req.cook, cook_name: req.cook.name }, saved: req.query.ok === '1' }));
   kitchen.post('/profil', upload, wrap(async (req, res) => {
     const fail = error => send(req, res, views.kitchenProfile, { cook: req.cook, values: { ...req.body, tags: list(req.body.tags) }, error }, 400);
-    if (req.file && !imageType(req.file.buffer)) return fail('La photo doit être en JPEG, PNG ou WebP.');
+    const photo = fileOf(req, 'photo'), doc = fileOf(req, 'permit_doc');
+    if ([photo, doc].some(f => f && !imageType(f.buffer))) return fail('La photo doit être en JPEG, PNG ou WebP.');
     const { error, profile: p } = await readProfile(req.body, req.cook);
     if (error) return fail(error);
     // Une nouvelle adresse ou un nouveau permis doit être revérifié.
-    const approved = req.cook.approved && p.permit === req.cook.permit && p.pickup_address === req.cook.pickup_address;
+    const approved = req.cook.approved && !doc && ['permit', 'pickup_address', 'training', 'permit_expires'].every(k => p[k] === req.cook[k]);
     await db.query(`UPDATE cooks SET name=$1, specialty=$2, city=$3, neighborhood=$4, pickup_address=$5, permit=$6, interac=$7, bio=$8, tags=$9, lat=$10, lng=$11,
-      photo_id=COALESCE($12, photo_id), approved=$13 WHERE id=$14`,
-      [p.name, p.specialty, p.city, p.neighborhood, p.pickup_address, p.permit, p.interac, p.bio, p.tags, p.lat, p.lng, await savePhoto(req.file), approved, req.cook.id]);
+      photo_id=COALESCE($12, photo_id), approved=$13, training=$15, permit_expires=$16, permit_doc_id=COALESCE($17, permit_doc_id) WHERE id=$14`,
+      [p.name, p.specialty, p.city, p.neighborhood, p.pickup_address, p.permit, p.interac, p.bio, p.tags, p.lat, p.lng, await savePhoto(photo), approved, req.cook.id, p.training, p.permit_expires, await savePhoto(doc, true)]);
     res.redirect(303, '/cuisine/profil?ok=1');
   }));
   app.use('/cuisine', kitchen);
@@ -336,17 +392,46 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
     const orders = await all('SELECT o.*, c.name AS cook_name FROM orders o JOIN cooks c ON c.id=o.cook_id ORDER BY o.id DESC LIMIT 50');
     const stats = await one(`SELECT (SELECT count(*) FROM users WHERE role='client')::int AS clients, (SELECT count(*) FROM orders)::int AS orders,
       (SELECT coalesce(sum(total_cents),0) FROM orders WHERE status='done')::int AS sales`);
-    send(req, res, views.admin, { cooks, orders, stats });
+    const reports = await all(`SELECT r.*, o.total_cents, o.customer_name, o.customer_phone, c.name AS cook_name, c.id AS cook_id FROM reports r
+      JOIN orders o ON o.id=r.order_id JOIN cooks c ON c.id=o.cook_id ORDER BY (r.status='open') DESC, (r.kind='sante') DESC, r.id DESC LIMIT 50`);
+    const log = await all('SELECT * FROM audit_log ORDER BY id DESC LIMIT 30');
+    send(req, res, views.admin, { cooks, orders, stats, reports, log });
   }));
   admin.post('/cuisinier/:id/:action', wrap(async (req, res) => {
-    const sql = { approuver: 'UPDATE cooks SET approved=TRUE, active=TRUE WHERE id=$1', toggle: 'UPDATE cooks SET active = NOT active WHERE id=$1' }[req.params.action];
-    if (sql) await db.query(sql, [id(req.params.id)]);
+    const cookId = id(req.params.id), action = req.params.action, note = clean(req.body.note, 500);
+    if (action === 'approuver') {
+      if (!['check_permit', 'check_training', 'check_identity'].every(k => req.body[k] === 'oui')) {
+        return message(req, res, 'Vérification incomplète', 'Cochez le permis, la formation et l’identité avant d’approuver.', 400);
+      }
+      await db.query('UPDATE cooks SET approved=TRUE, active=TRUE, review_note=$2 WHERE id=$1', [cookId, note]);
+    } else if (action === 'corriger') {
+      await db.query('UPDATE cooks SET approved=FALSE, review_note=$2 WHERE id=$1', [cookId, note]);
+      const c = await one('SELECT email FROM cooks WHERE id=$1', [cookId]);
+      if (c) await email(c.email, 'Votre profil HomePlate est à corriger', `${note}\n${config.baseUrl}/cuisine/profil`);
+    } else if (action === 'toggle') await db.query('UPDATE cooks SET active = NOT active WHERE id=$1', [cookId]);
+    else return notFound(req, res);
+    await audit(`cuisinier:${action}`, cookId);
     res.redirect(303, '/admin');
   }));
   // Secours quand les courriels ne sont pas configurés : l'admin transmet lui-même le lien.
+  admin.get('/document/:id', wrap(async (req, res) => {
+    const doc = await one('SELECT p.mime, p.data FROM cooks c JOIN photos p ON p.id=c.permit_doc_id WHERE c.id=$1', [id(req.params.id)]);
+    if (!doc) return notFound(req, res);
+    await audit('document:consulté', req.params.id);
+    res.set('Cache-Control', 'no-store').type(doc.mime).send(Buffer.from(doc.data));
+  }));
+  admin.post('/signalement/:id', wrap(async (req, res) => {
+    const resolution = clean(req.body.resolution, 500);
+    if (resolution) {
+      await db.query(`UPDATE reports SET status='closed', resolution=$2 WHERE id=$1`, [id(req.params.id), resolution]);
+      await audit('signalement:fermé', req.params.id);
+    }
+    res.redirect(303, '/admin');
+  }));
   admin.post('/reinitialisation', wrap(async (req, res) => {
     const user = await one(`SELECT * FROM users WHERE email=$1 AND role <> 'admin'`, [clean(req.body.email, 120).toLowerCase()]);
     if (!user) return message(req, res, 'Introuvable', 'Aucun compte avec ce courriel.', 404);
+    await audit('mot-de-passe:lien', user.id);
     message(req, res, 'Lien à transmettre (24 h)', await newReset(user.id, 24));
   }));
   app.use('/admin', admin);

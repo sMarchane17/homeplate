@@ -33,3 +33,11 @@ Pas de paiement en ligne, de livraison, d'avis clients ni de suppression de comp
 
 ## Courriels et contact
 `CONTACT_EMAIL` s'affiche dans les conditions. `RESEND_API_KEY` et `MAIL_FROM` (domaine vérifié chez Resend) activent les courriels.
+
+## Environnement de test (équipe)
+Créer une **base séparée**, puis un deuxième service Web sur Render (même dépôt, `npm ci --omit=dev`, `npm start`) avec
+`DATABASE_URL`, `ADMIN_PASSWORD`, `APP_ENV=test` et `TEST_PASSWORD`. Comptes créés : `client@test.ca`,
+`cuisinier@test.ca`, `cuisinier2@test.ca` (mot de passe `TEST_PASSWORD`). Aucun courriel n'est envoyé.
+
+## Installer sur un téléphone
+Une fois en ligne (HTTPS) : Safari > Partager > Sur l'écran d'accueil ; Chrome > Installer l'application.
