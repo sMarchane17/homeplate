@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import multer from 'multer';
 import * as views from './views.js';
@@ -56,6 +57,20 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
     if (req.method === 'POST' && origin && origin !== new URL(config.baseUrl).origin) return res.status(403).send('Origine refusée');
     next();
   });
+  // Verrou facultatif : tout le site exige SITE_PASSWORD (essais privés).
+  // Le manifeste et les icônes restent ouverts, sinon l'installation sur mobile échoue.
+  if (config.sitePassword) {
+    const open = new Set(['/manifest.webmanifest', '/sw.js', '/hors-ligne.html', '/icon-192.png', '/icon-512.png', '/style.css']);
+    const hash = v => crypto.createHash('sha256').update(v).digest();
+    const expected = hash(config.sitePassword);
+    app.use((req, res, next) => {
+      if (open.has(req.path)) return next();
+      const [type, value] = (req.headers.authorization || '').split(' ');
+      const given = type === 'Basic' ? Buffer.from(value || '', 'base64').toString().replace(/^[^:]*:/, '') : '';
+      if (crypto.timingSafeEqual(hash(given), expected)) return next();
+      res.set('WWW-Authenticate', 'Basic realm="HomePlate essais", charset="UTF-8"').status(401).send('Accès réservé aux essais.');
+    });
+  }
   app.use(express.static('public'));
   app.use(express.urlencoded({ extended: false, limit: '50kb' }));
 

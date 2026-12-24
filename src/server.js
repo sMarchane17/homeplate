@@ -9,6 +9,7 @@ const config = {
   baseUrl: (process.env.BASE_URL || need('RENDER_EXTERNAL_URL')).replace(/\/$/, ''),
   adminPassword: need('ADMIN_PASSWORD'),
   testEnv: process.env.APP_ENV === 'test',
+  sitePassword: process.env.SITE_PASSWORD,
   contactEmail: process.env.CONTACT_EMAIL,
   ordersPerHour: Number(process.env.ORDERS_PER_HOUR || 5),
   leadHours: Number(process.env.LEAD_HOURS || 3),
