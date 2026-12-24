@@ -12,13 +12,12 @@ Le client paie le cuisinier directement (Interac ou au ramassage). L'application
 
 La localisation du client exige HTTPS (fourni par Render).
 
-## Essai
-1. Sur `/admin` (nom d'utilisateur libre), ajouter un cuisinier. La position est trouvée à partir de l'adresse (OpenStreetMap) ; sinon, la saisir à la main.
-2. Lui envoyer son lien privé ; il ajoute ses plats.
-3. Commander depuis l'accueil, puis accepter la commande avec le lien du cuisinier.
+## Les trois rôles
+- **Client** : crée un compte, commande et suit ses commandes.
+- **Cuisinier** : s'inscrit, gère son profil, ses plats (photo, ingrédients) et ses commandes.
+- **Admin** : se connecte avec le courriel `admin` et `ADMIN_PASSWORD` ; vérifie les permis et approuve les cuisiniers.
 
-## Démo rapide (sans base de données)
-`npm install`, puis `npm run demo`, et ouvrir http://localhost:3000.
+La position est trouvée à partir de l'adresse (OpenStreetMap).
 
 ## En local
 `npm install`, copier `.env.example` vers `.env`, puis `node --env-file=.env src/server.js`.
@@ -30,5 +29,4 @@ Il faut un PostgreSQL (local ou Neon). Tests : `npm test`.
 - Configurer les courriels (Resend) : sinon le cuisinier doit consulter son lien pour voir les commandes.
 
 ## Limites de cette version
-Pas de paiement en ligne, de livraison, de photos ni de comptes clients. Le client n'est pas avisé par message :
-il consulte la page de sa commande.
+Pas de paiement en ligne, de livraison, d'avis clients ni de réinitialisation du mot de passe.

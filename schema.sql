@@ -41,3 +41,35 @@ CREATE TABLE IF NOT EXISTS order_items (
   price_cents INTEGER NOT NULL,
   qty INTEGER NOT NULL CHECK (qty > 0)
 );
+
+-- Version 2 : comptes, photos, étiquettes, ingrédients. Ajouts seulement : aucune donnée n'est effacée.
+CREATE TABLE IF NOT EXISTS users (
+  id SERIAL PRIMARY KEY,
+  role TEXT NOT NULL CHECK (role IN ('client','cook','admin')),
+  name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  phone TEXT NOT NULL DEFAULT '',
+  password_hash TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS photos (
+  id SERIAL PRIMARY KEY,
+  mime TEXT NOT NULL,
+  data BYTEA NOT NULL
+);
+ALTER TABLE cooks ALTER COLUMN token DROP NOT NULL;
+ALTER TABLE cooks ADD COLUMN IF NOT EXISTS user_id INTEGER UNIQUE REFERENCES users(id);
+ALTER TABLE cooks ADD COLUMN IF NOT EXISTS bio TEXT NOT NULL DEFAULT '';
+ALTER TABLE cooks ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE cooks ADD COLUMN IF NOT EXISTS photo_id INTEGER REFERENCES photos(id);
+ALTER TABLE cooks ADD COLUMN IF NOT EXISTS approved BOOLEAN NOT NULL DEFAULT FALSE;
+-- Les cuisiniers ajoutés par l'admin dans la version 1 étaient déjà vérifiés.
+UPDATE cooks SET approved = TRUE WHERE user_id IS NULL AND token IS NOT NULL;
+ALTER TABLE dishes ADD COLUMN IF NOT EXISTS ingredients TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE dishes ADD COLUMN IF NOT EXISTS photo_id INTEGER REFERENCES photos(id);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS client_id INTEGER REFERENCES users(id);

@@ -1,71 +1,129 @@
-const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+import { TAGS, INGREDIENTS } from './lists.js';
+
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = c => (c / 100).toLocaleString('fr-CA', { style: 'currency', currency: 'CAD' });
-const STATUS = { new: 'En attente du cuisinier', accepted: 'Acceptée', ready: 'Prête', done: 'Remise', refused: 'Refusée' };
+const when = s => new Date(`${s}:00Z`).toLocaleString('fr-CA', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' });
+const STATUS = { new: 'En attente', accepted: 'Acceptée', ready: 'Prête', done: 'Remise', refused: 'Refusée' };
+const badge = s => `<span class="badge ${s}">${STATUS[s]}</span>`;
+const place = c => esc([c.neighborhood, c.city].filter(Boolean).join(', '));
+const chips = a => (a?.length ? `<p class="chips">${a.map(t => `<span>${esc(t)}</span>`).join('')}</p>` : '');
+const img = (photo, alt, cls = 'thumb') => (photo ? `<img class="${cls}" src="/photo/${Number(photo)}" alt="${esc(alt)}" loading="lazy">`
+  : `<div class="${cls} placeholder" aria-hidden="true">🍲</div>`);
+const post = (action, label, cls = '') => `<form method="post" action="${esc(action)}" class="inline"><button class="btn ${cls}">${label}</button></form>`;
+const input = (label, name, value = '', attrs = '') => `<label>${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
+const alert = error => (error ? `<p class="alert error" role="alert">${esc(error)}</p>` : '');
+const empty = (text, extra = '') => `<div class="empty"><div>🍽️</div><p>${text}</p>${extra}</div>`;
 
-const layout = (title, body) => `<!doctype html><html lang="fr-CA"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} · Plats Maison</title>
-<link rel="stylesheet" href="/style.css"></head><body><header><a href="/">🍲 Plats Maison</a></header><main>${body}</main></body></html>`;
+function layout({ user, path = '', title, body, refresh }) {
+  const link = (href, label) => `<a href="${href}" ${path === href ? 'aria-current="page"' : ''}>${label}</a>`;
+  const nav = [link('/', 'Explorer')];
+  if (user?.role === 'client') nav.push(link('/mes-commandes', 'Mes commandes'));
+  if (user?.role === 'cook') nav.push(link('/cuisine', 'Tableau de bord'), link('/cuisine/plats', 'Mes plats'), link('/cuisine/profil', 'Profil'), link('/mes-commandes', 'Mes achats'));
+  if (user?.role === 'admin') nav.push(link('/admin', 'Administration'));
+  nav.push(user ? post('/deconnexion', 'Déconnexion', 'ghost') : `${link('/connexion', 'Connexion')}${link('/inscription', 'Inscription')}`);
+  return `<!doctype html><html lang="fr-CA"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<title>${esc(title)} · HomePlate</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body><header><div class="bar"><a class="logo" href="/">🍲 HomePlate</a><nav>${nav.join('')}</nav></div></header><main>${body}</main>
+<footer>HomePlate · Des plats faits maison, à ramasser près de chez vous</footer></body></html>`;
+}
 
-const field = (label, name, attrs = '') => `<label>${label}<input name="${name}" ${attrs}></label>`;
-const button = (action, label, cls = '') => `<form method="post" action="${esc(action)}" class="inline"><button class="${cls}">${label}</button></form>`;
+export const home = ({ cooks, cities, city, q, tag, user, path }) => layout({ user, path, title: 'Explorer', body: `
+<section class="hero"><h1>Le goût du fait maison,<br>près de chez vous</h1><p>Commandez chez des cuisiniers indépendants et passez chercher votre repas.</p>
+<form class="search"><input name="q" value="${esc(q)}" placeholder="Plat, ingrédient, cuisinier…" aria-label="Recherche">
+<select name="ville" aria-label="Ville"><option value="">Toutes les villes</option>${cities.map(c => `<option ${c === city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+${tag ? `<input type="hidden" name="tag" value="${esc(tag)}">` : ''}<button class="btn">Chercher</button></form></section>
+<nav class="filters" aria-label="Spécialités"><a href="/" ${tag ? '' : 'class="on"'}>Tout</a>${TAGS.map(t => `<a href="/?tag=${encodeURIComponent(t)}" ${t === tag ? 'class="on"' : ''}>${t}</a>`).join('')}</nav>
+<div class="head"><h2>${cooks.length} cuisinier${cooks.length > 1 ? 's' : ''}</h2><div><span id="near-msg" role="status"></span> <button type="button" class="btn ghost" id="near">📍 Près de moi</button></div></div>
+${cooks.length ? `<div class="grid" id="cooks">${cooks.map(c => `<a class="card cook" href="/cuisinier/${c.id}" data-lat="${Number(c.lat)}" data-lng="${Number(c.lng)}">
+${img(c.photo_id || c.dish_photo, c.name, 'cover')}<div class="pad"><h3>${esc(c.name)}</h3><p class="muted">📍 ${place(c)} · ${c.dish_count} plat${c.dish_count > 1 ? 's' : ''}</p>
+${c.tags.length ? chips(c.tags.slice(0, 3)) : `<p>${esc(c.specialty)}</p>`}</div></a>`).join('')}</div>` : empty('Aucun cuisinier ne correspond pour le moment.', '<a class="btn" href="/inscription?role=cuisinier">Devenir cuisinier</a>')}` });
 
-export const home = ({ cooks, cities, city, q }) => layout('Cuisiniers', `
-<h1>Des plats faits par des cuisiniers d’ici</h1>
-<form class="search"><select name="ville"><option value="">Toutes les villes</option>
-${cities.map(c => `<option ${c === city ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
-<input name="q" value="${esc(q)}" placeholder="Spécialité ou plat"><button>Chercher</button></form>
-<p><button type="button" id="near">📍 Trier par distance</button> <span id="near-msg" role="status"></span></p>
-${cooks.length ? `<div class="grid" id="cooks">${cooks.map(c => `<a class="card" href="/cuisinier/${c.id}" data-lat="${Number(c.lat)}" data-lng="${Number(c.lng)}"><h2>${esc(c.name)}</h2>
-<p><b>${esc(c.specialty)}</b></p><p>📍 ${esc([c.neighborhood, c.city].filter(Boolean).join(', '))}</p></a>`).join('')}</div>` : '<p>Aucun cuisinier trouvé pour le moment.</p>'}<script src="/proximite.js"></script>`);
+export const menu = ({ cook, dishes, minPickup, error, user, path }) => layout({ user, path, title: cook.name, body: `
+<section class="profile">${img(cook.photo_id, cook.name, 'avatar')}<div><h1>${esc(cook.name)}</h1><p class="muted">📍 ${place(cook)}</p>${chips(cook.tags)}<p>${esc(cook.bio)}</p></div></section>
+${alert(error)}${dishes.length ? `<form method="post" action="/cuisinier/${cook.id}/commander" class="order-layout"><div>
+${dishes.map(d => `<article class="card dish">${img(d.photo_id, d.name)}<div class="grow"><h3>${esc(d.name)}</h3><p class="muted">${esc(d.description)}</p>${chips(d.ingredients)}<b>${money(d.price_cents)}</b></div>
+<div class="qty"><button type="button" data-step="-1" aria-label="Retirer un ${esc(d.name)}">−</button><input type="number" name="qty_${d.id}" min="0" max="20" value="0" data-price="${Number(d.price_cents)}" aria-label="Quantité : ${esc(d.name)}"><button type="button" data-step="1" aria-label="Ajouter un ${esc(d.name)}">+</button></div></article>`).join('')}</div>
+<aside class="card pad summary"><h2>Votre commande</h2><p class="total">Total : <b id="total">0,00 $</b></p>
+${user ? `${input('Téléphone', 'phone', user.phone, 'type="tel" required maxlength="30"')}${input('Ramassage (heure de Montréal)', 'pickup_at', '', `type="datetime-local" required min="${minPickup}"`)}
+<label>Note ou allergies<textarea name="note" maxlength="300" rows="2"></textarea></label><button class="btn wide">Envoyer la commande</button>
+<p class="muted small">Vous payez le cuisinier directement. L’adresse s’affiche quand il accepte.</p>`
+  : `<p>Connectez-vous pour commander.</p><a class="btn wide" href="/connexion?suite=/cuisinier/${cook.id}">Connexion</a><p><a href="/inscription?suite=/cuisinier/${cook.id}">Créer un compte</a></p>`}</aside></form>` : empty('Aucun plat offert pour le moment.')}` });
 
-export const menu = ({ cook, dishes, minPickup, error }) => layout(cook.name, `
-<h1>${esc(cook.name)}</h1><p><b>${esc(cook.specialty)}</b> · 📍 ${esc([cook.neighborhood, cook.city].filter(Boolean).join(', '))}</p>
-${error ? `<p class="error">${esc(error)}</p>` : ''}
-${dishes.length ? `<form method="post" action="/cuisinier/${cook.id}/commander">
-${dishes.map(d => `<div class="row"><div><b>${esc(d.name)}</b><br><small>${esc(d.description)}</small><br>${money(d.price_cents)}</div>
-<input type="number" name="qty_${d.id}" min="0" max="20" value="0" aria-label="Quantité : ${esc(d.name)}"></div>`).join('')}
-<h2>Ramassage</h2>
-${field('Votre nom', 'name', 'required maxlength="80"')}
-${field('Téléphone', 'phone', 'type="tel" required maxlength="30"')}
-${field('Date et heure de ramassage', 'pickup_at', `type="datetime-local" required min="${minPickup}"`)}
-${field('Note ou allergie (facultatif)', 'note', 'maxlength="300"')}
-<p><small>Vous payez le cuisinier directement. L’adresse s’affiche quand il accepte la commande. Votre nom, téléphone et note sont transmis au cuisinier.</small></p>
-<button>Envoyer ma commande</button></form>` : '<p>Aucun plat offert pour le moment.</p>'}`);
+const items = o => `<ul class="items">${o.items.map(i => `<li><span>${i.qty} × ${esc(i.name)}</span><span>${money(i.price_cents * i.qty)}</span></li>`).join('')}<li><b>Total</b><b>${money(o.total_cents)}</b></li></ul>`;
 
-const itemList = items => `<ul>${items.map(i => `<li>${i.qty} × ${esc(i.name)} (${money(i.price_cents * i.qty)})</li>`).join('')}</ul>`;
+export const order = ({ order: o, user, path }) => layout({ user, path, title: `Commande n° ${o.id}`, refresh: ['new', 'accepted'].includes(o.status) ? 30 : 0, body: `
+<div class="narrow card pad"><h1>Commande n° ${o.id}</h1><p>${esc(o.cook_name)} ${badge(o.status)}</p>
+${o.status !== 'refused' ? `<ol class="steps">${['new', 'accepted', 'ready', 'done'].map((s, i) => `<li class="${i <= ['new', 'accepted', 'ready', 'done'].indexOf(o.status) ? 'on' : ''}">${['Envoyée', 'Acceptée', 'Prête', 'Remise'][i]}</li>`).join('')}</ol>` : '<p class="alert error">Le cuisinier ne peut pas préparer cette commande. Ne payez rien.</p>'}
+${items(o)}<p>🕒 Ramassage : <b>${when(o.pickup_at)}</b></p>
+${['accepted', 'ready', 'done'].includes(o.status) ? `<p>📍 <b>${esc(o.pickup_address)}, ${esc(o.city)}</b></p><p>💵 ${o.interac ? `Virement Interac à <b>${esc(o.interac)}</b> ou ` : ''}paiement au ramassage.</p>`
+  : o.status === 'new' ? '<p class="alert">En attente du cuisinier. La page se met à jour toute seule.</p>' : ''}</div>` });
 
-export const orderPage = ({ order, items }) => layout('Ma commande', `
-<h1>Commande n° ${order.id}</h1><p class="badge">${STATUS[order.status]}</p>
-${itemList(items)}<p><b>Total : ${money(order.total_cents)}</b></p><p>Ramassage : ${esc(order.pickup_at.replace('T', ' à '))}</p>
-${['accepted', 'ready', 'done'].includes(order.status)
-  ? `<p><b>Adresse :</b> ${esc(order.pickup_address)}, ${esc(order.city)}</p><p><b>Paiement :</b> ${order.interac ? `virement Interac à ${esc(order.interac)} ou ` : ''}en personne au ramassage.</p>`
-  : order.status === 'new' ? '<p>Le cuisinier doit accepter votre commande. Gardez le lien de cette page et revenez voir. Ne payez rien pour le moment.</p>' : ''}`);
+export const myOrders = ({ orders, user, path }) => layout({ user, path, title: 'Mes commandes', body: `<h1>Mes commandes</h1>
+${orders.length ? `<div class="grid">${orders.map(o => `<a class="card pad" href="/commande/${esc(o.public_token)}"><p>${badge(o.status)}</p><h3>${esc(o.cook_name)}</h3><p class="muted">${when(o.pickup_at)}</p>
+<p>${o.items.map(i => `${i.qty} × ${esc(i.name)}`).join(', ')}</p><b>${money(o.total_cents)}</b></a>`).join('')}</div>` : empty('Vous n’avez pas encore commandé.', '<a class="btn" href="/">Explorer les cuisiniers</a>')}` });
 
-export const cookPage = ({ cook, dishes, orders }) => layout('Mon espace', `
-<h1>Espace de ${esc(cook.name)}</h1><p><small>Ce lien est privé : ne le partagez pas.</small></p>
-<h2>Commandes</h2>${orders.length ? orders.map(o => `<div class="card"><b>n° ${o.id}</b> · ${STATUS[o.status]} · ${esc(o.pickup_at.replace('T', ' à '))}
-<br>${esc(o.customer_name)} · ${esc(o.customer_phone)}${o.note ? `<br>Note : ${esc(o.note)}` : ''}${itemList(o.items)}
-${o.status === 'new' ? button(`/c/${cook.token}/commande/${o.id}/accepted`, 'Accepter') + ' ' + button(`/c/${cook.token}/commande/${o.id}/refused`, 'Refuser', 'alt') : ''}
-${o.status === 'accepted' ? button(`/c/${cook.token}/commande/${o.id}/ready`, 'Marquer prête') : ''}
-${o.status === 'ready' ? button(`/c/${cook.token}/commande/${o.id}/done`, 'Marquer remise') : ''}</div>`).join('') : '<p>Aucune commande.</p>'}
-<h2>Mes plats</h2>${dishes.map(d => `<div class="row"><div>${esc(d.name)} · ${money(d.price_cents)} ${d.available ? '' : '(masqué)'}</div>
-${button(`/c/${cook.token}/plat/${d.id}`, d.available ? 'Masquer' : 'Afficher', 'alt')}</div>`).join('')}
-<form method="post" action="/c/${cook.token}/plat"><h3>Ajouter un plat</h3>
-${field('Nom', 'name', 'required maxlength="80"')}${field('Description et allergènes', 'description', 'maxlength="300"')}
-${field('Prix ($)', 'price', 'type="number" step="0.01" min="1" max="500" required')}<button>Ajouter</button></form>`);
+export const login = ({ next, error, email, user, path }) => layout({ user, path, title: 'Connexion', body: `<div class="narrow card pad"><h1>Connexion</h1>${alert(error)}
+<form method="post" action="/connexion"><input type="hidden" name="suite" value="${esc(next)}">${input('Courriel', 'email', email, 'required autocomplete="username"')}
+<label>Mot de passe<input type="password" name="password" required autocomplete="current-password"></label><button class="btn wide">Se connecter</button></form>
+<p>Pas de compte ? <a href="/inscription">Client</a> · <a href="/inscription?role=cuisinier">Cuisinier</a></p></div>` });
 
-export const adminPage = ({ cooks, orders, baseUrl }) => layout('Admin', `
-<h1>Administration</h1><h2>Cuisiniers</h2>
-${cooks.map(c => `<div class="card"><b>${esc(c.name)}</b> · ${esc(c.city)} · ${c.active ? 'actif' : 'désactivé'}
-<br>Permis / avis : ${esc(c.permit)}<br>Lien privé à lui envoyer : <code>${esc(baseUrl)}/c/${c.token}</code><br>
-${button(`/admin/cuisinier/${c.id}/toggle`, c.active ? 'Désactiver' : 'Activer', 'alt')}</div>`).join('')}
-<form method="post" action="/admin/cuisinier"><h3>Ajouter un cuisinier vérifié</h3>
-${field('Nom', 'name', 'required')}${field('Spécialité', 'specialty', 'required')}${field('Ville', 'city', 'required')}
-${field('Quartier', 'neighborhood')}${field('Adresse de ramassage', 'pickup_address', 'required')}
-${field('Position (facultatif : trouvée à partir de l’adresse)', 'position', 'placeholder="45.57, -73.69"')}
-<p><small>Recherche d’adresse : © les contributeurs d’OpenStreetMap.</small></p>
-${field('Courriel', 'email', 'type="email" required')}${field('Courriel ou téléphone Interac (facultatif)', 'interac')}${field('N° de permis ou preuve de l’avis à la santé publique', 'permit', 'required')}
-<button>Ajouter</button></form>
-<h2>Commandes récentes</h2>${orders.map(o => `<div class="row"><div>n° ${o.id} · ${esc(o.cook_name)} · ${money(o.total_cents)} · ${STATUS[o.status]}</div></div>`).join('')}`);
+const photoField = label => `<label>${label}<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" data-photo></label><img class="preview" alt="" hidden>`;
+const tagPicker = selected => `<fieldset><legend>Spécialités</legend><div class="pick">${TAGS.map(t => `<label><input type="checkbox" name="tags" value="${t}" ${selected?.includes(t) ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div></fieldset>`;
+const profileFields = v => `${input('Nom affiché de votre cuisine', 'cook_name', v.cook_name, 'required maxlength="80"')}${tagPicker(v.tags)}
+<label>Présentation<textarea name="bio" maxlength="600" rows="3">${esc(v.bio)}</textarea></label>
+${input('Adresse de ramassage', 'pickup_address', v.pickup_address, 'required autocomplete="street-address"')}
+<div class="two">${input('Ville', 'city', v.city, 'required')}${input('Quartier', 'neighborhood', v.neighborhood)}</div>
+<p class="muted small">La position est trouvée à partir de l’adresse, puis arrondie à environ 1 km. © contributeurs d’OpenStreetMap.</p>
+${input('N° de permis MAPAQ (ou preuve d’avis à la santé publique)', 'permit', v.permit, 'required')}${input('Courriel ou téléphone Interac (facultatif)', 'interac', v.interac)}`;
 
-export const message = (title, text) => layout(title, `<h1>${esc(title)}</h1><p>${esc(text)}</p><p><a href="/">Retour à l’accueil</a></p>`);
+export const signup = ({ role, values: v, next, error, user, path }) => layout({ user, path, title: 'Inscription', body: `<div class="narrow card pad"><h1>Créer un compte</h1>
+<nav class="filters"><a href="/inscription" class="${role === 'client' ? 'on' : ''}">Je veux commander</a><a href="/inscription?role=cuisinier" class="${role === 'cook' ? 'on' : ''}">Je veux cuisiner</a></nav>${alert(error)}
+<form method="post" action="/inscription"><input type="hidden" name="role" value="${role}"><input type="hidden" name="suite" value="${esc(next)}">
+${input('Votre nom', 'name', v.name, 'required autocomplete="name"')}${input('Courriel', 'email', v.email, 'type="email" required autocomplete="email"')}${input('Téléphone', 'phone', v.phone, 'type="tel" required autocomplete="tel"')}
+<label>Mot de passe (8 caractères ou plus)<input type="password" name="password" minlength="8" required autocomplete="new-password"></label>
+${role === 'cook' ? `<h2>Votre cuisine</h2>${profileFields(v)}<p class="alert">Votre profil sera visible après vérification de votre permis.</p>` : ''}<button class="btn wide">Créer mon compte</button></form></div>` });
+
+const stat = (value, label) => `<div class="card stat"><b>${value}</b><span>${label}</span></div>`;
+const review = cook => (!cook.active ? '<p class="alert error">Votre profil est désactivé. Contactez l’administration.</p>'
+  : cook.approved ? '' : '<p class="alert">⏳ Profil en cours de vérification. Ajoutez vos plats en attendant.</p>');
+
+export const kitchenOrders = ({ cook, stats, orders, user, path }) => {
+  const card = o => `<article class="card pad"><div class="head"><b>n° ${o.id}</b>${badge(o.status)}</div><p>🕒 <b>${when(o.pickup_at)}</b><br>${esc(o.customer_name)} · <a href="tel:${esc(o.customer_phone)}">${esc(o.customer_phone)}</a></p>
+${o.note ? `<p class="alert">${esc(o.note)}</p>` : ''}${items(o)}
+${o.status === 'new' ? post(`/cuisine/commande/${o.id}/accepted`, 'Accepter') + post(`/cuisine/commande/${o.id}/refused`, 'Refuser', 'ghost') : ''}
+${o.status === 'accepted' ? post(`/cuisine/commande/${o.id}/ready`, 'Marquer prête') : ''}${o.status === 'ready' ? post(`/cuisine/commande/${o.id}/done`, 'Marquer remise') : ''}</article>`;
+  const group = (title, statuses, none) => { const l = orders.filter(o => statuses.includes(o.status)); return `<h2>${title} (${l.length})</h2>${l.length ? `<div class="grid">${l.map(card).join('')}</div>` : `<p class="muted">${none}</p>`}`; };
+  return layout({ user, path, title: 'Tableau de bord', refresh: 60, body: `<h1>Bonjour, ${esc(cook.name)}</h1>${review(cook)}
+<div class="stats">${stat(stats.fresh, 'à confirmer')}${stat(stats.today, 'ramassages aujourd’hui')}${stat(money(stats.revenue), 'remis ce mois-ci')}${stat(stats.dishes, 'plats en ligne')}</div>
+${group('À confirmer', ['new'], 'Aucune nouvelle commande.')}${group('En préparation', ['accepted', 'ready'], 'Rien à préparer.')}
+<details><summary>Historique</summary>${group('Terminées', ['done', 'refused'], 'Aucune.')}</details>` });
+};
+
+export const kitchenDishes = ({ cook, dishes, editing, error, user, path }) => {
+  const d = editing || {};
+  const chosen = d.ingredients || [];
+  const options = [...new Set([...INGREDIENTS, ...dishes.flatMap(x => x.ingredients)])].sort((a, b) => a.localeCompare(b, 'fr'));
+  return layout({ user, path, title: 'Mes plats', body: `<h1>Mes plats</h1>${review(cook)}${alert(error)}<div class="order-layout"><div>
+${dishes.length ? dishes.map(x => `<article class="card dish">${img(x.photo_id, x.name)}<div class="grow"><h3>${esc(x.name)} ${x.available ? '' : '<span class="badge">Masqué</span>'}</h3><b>${money(x.price_cents)}</b>${chips(x.ingredients)}
+<a class="btn ghost" href="/cuisine/plats?modifier=${x.id}#form">Modifier</a> ${post(`/cuisine/plats/${x.id}/visibilite`, x.available ? 'Masquer' : 'Afficher', 'ghost')}</div></article>`).join('') : empty('Ajoutez votre premier plat.')}</div>
+<form id="form" class="card pad summary" method="post" enctype="multipart/form-data" action="/cuisine/plats${editing ? `/${d.id}` : ''}"><h2>${editing ? 'Modifier le plat' : 'Nouveau plat'}</h2>
+${input('Nom', 'name', d.name, 'required maxlength="80"')}${input('Prix ($)', 'price', d.price_cents ? (d.price_cents / 100).toFixed(2) : '', 'type="number" step="0.01" min="1" max="500" required')}
+<label>Description<textarea name="description" maxlength="300" rows="2">${esc(d.description)}</textarea></label>${photoField(editing ? 'Remplacer la photo' : 'Photo')}
+<fieldset><legend>Ingrédients et allergènes</legend><select id="ingredient-list" aria-label="Choisir un ingrédient"><option value="">Choisir dans la liste…</option>${options.map(i => `<option>${esc(i)}</option>`).join('')}</select>
+<div class="add"><input id="ingredient-new" maxlength="40" placeholder="Autre ingrédient" aria-label="Autre ingrédient"><button type="button" class="btn ghost" id="ingredient-add">Ajouter</button></div>
+<p class="chips" id="ingredients">${chosen.map(i => `<span>${esc(i)}<input type="hidden" name="ingredients" value="${esc(i)}"><button type="button" aria-label="Retirer ${esc(i)}">×</button></span>`).join('')}</p></fieldset>
+<button class="btn wide">${editing ? 'Enregistrer' : 'Ajouter le plat'}</button>${editing ? '<a href="/cuisine/plats">Annuler</a>' : ''}</form></div>` });
+};
+
+export const kitchenProfile = ({ cook, values, error, saved, user, path }) => layout({ user, path, title: 'Mon profil', body: `<div class="narrow card pad"><h1>Mon profil</h1>${review(cook)}${alert(error)}${saved ? '<p class="alert ok">Profil enregistré.</p>' : ''}
+<form method="post" action="/cuisine/profil" enctype="multipart/form-data">${img(cook.photo_id, cook.name, 'avatar')}${photoField('Photo de profil')}${profileFields(values)}
+<p class="muted small">Changer l’adresse ou le permis demande une nouvelle vérification.</p><button class="btn wide">Enregistrer</button></form></div>` });
+
+export const admin = ({ cooks, orders, stats, user, path }) => layout({ user, path, title: 'Administration', body: `<h1>Administration</h1>
+<div class="stats">${stat(cooks.filter(c => !c.approved).length, 'à vérifier')}${stat(cooks.filter(c => c.approved && c.active).length, 'cuisiniers en ligne')}${stat(stats.clients, 'clients')}${stat(stats.orders, 'commandes')}${stat(money(stats.sales), 'ventes remises')}</div>
+<h2>Cuisiniers</h2>${cooks.length ? `<div class="grid">${cooks.map(c => `<article class="card pad"><h3>${esc(c.name)}</h3><p><span class="badge ${c.approved && c.active ? 'ready' : 'new'}">${!c.active ? 'Désactivé' : c.approved ? 'En ligne' : 'À vérifier'}</span></p>
+<p class="muted">${esc(c.pickup_address)}, ${esc(c.city)}<br>${esc(c.email)} ${esc(c.phone)}</p><p>Permis : <b>${esc(c.permit)}</b></p>
+${c.approved ? '' : post(`/admin/cuisinier/${c.id}/approuver`, 'Approuver')}${post(`/admin/cuisinier/${c.id}/toggle`, c.active ? 'Désactiver' : 'Réactiver', 'ghost')}</article>`).join('')}</div>` : empty('Aucune inscription.')}
+<h2>Commandes récentes</h2><div class="card pad">${orders.length ? orders.map(o => `<div class="line"><span>n° ${o.id} · ${esc(o.cook_name)} · ${when(o.pickup_at)}</span><span>${money(o.total_cents)} ${badge(o.status)}</span></div>`).join('') : 'Aucune commande.'}</div>` });
+
+export const message = ({ title, text, user, path }) => layout({ user, path, title, body: `<div class="narrow card pad"><h1>${esc(title)}</h1><p>${esc(text)}</p><a class="btn" href="/">Accueil</a></div>` });

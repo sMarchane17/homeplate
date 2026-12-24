@@ -8,7 +8,7 @@ const config = {
   adminPassword: need('ADMIN_PASSWORD'),
   ordersPerHour: Number(process.env.ORDERS_PER_HOUR || 5),
   leadHours: Number(process.env.LEAD_HOURS || 3),
-  timeZone: process.env.TIME_ZONE || 'America/Toronto',
+  timeZone: process.env.TIME_ZONE || 'America/Montreal',
 };
 const db = new pg.Pool({ connectionString: need('DATABASE_URL') });
 db.on('error', e => console.error('Base de données :', e.message));
