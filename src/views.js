@@ -24,7 +24,7 @@ function layout({ user, path = '', title, body, refresh }) {
   return `<!doctype html><html lang="fr-CA"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 ${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<title>${esc(title)} · HomePlate</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
 <body><header><div class="bar"><a class="logo" href="/">🍲 HomePlate</a><nav>${nav.join('')}</nav></div></header><main>${body}</main>
-<footer>HomePlate · Des plats faits maison, à ramasser près de chez vous</footer></body></html>`;
+<footer>HomePlate · Des plats faits maison, à ramasser près de chez vous<br><a href="/conditions">Conditions</a> · <a href="/confidentialite">Confidentialité</a></footer></body></html>`;
 }
 
 export const home = ({ cooks, cities, city, q, tag, user, path }) => layout({ user, path, title: 'Explorer', body: `
@@ -65,7 +65,7 @@ ${orders.length ? `<div class="grid">${orders.map(o => `<a class="card pad" href
 export const login = ({ next, error, email, user, path }) => layout({ user, path, title: 'Connexion', body: `<div class="narrow card pad"><h1>Connexion</h1>${alert(error)}
 <form method="post" action="/connexion"><input type="hidden" name="suite" value="${esc(next)}">${input('Courriel', 'email', email, 'required autocomplete="username"')}
 <label>Mot de passe<input type="password" name="password" required autocomplete="current-password"></label><button class="btn wide">Se connecter</button></form>
-<p>Pas de compte ? <a href="/inscription">Client</a> · <a href="/inscription?role=cuisinier">Cuisinier</a></p></div>` });
+<p><a href="/mot-de-passe-oublie">Mot de passe oublié ?</a></p><p>Pas de compte ? <a href="/inscription">Client</a> · <a href="/inscription?role=cuisinier">Cuisinier</a></p></div>` });
 
 const photoField = label => `<label>${label}<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" data-photo></label><img class="preview" alt="" hidden>`;
 const tagPicker = selected => `<fieldset><legend>Spécialités</legend><div class="pick">${TAGS.map(t => `<label><input type="checkbox" name="tags" value="${t}" ${selected?.includes(t) ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div></fieldset>`;
@@ -81,7 +81,7 @@ export const signup = ({ role, values: v, next, error, user, path }) => layout({
 <form method="post" action="/inscription"><input type="hidden" name="role" value="${role}"><input type="hidden" name="suite" value="${esc(next)}">
 ${input('Votre nom', 'name', v.name, 'required autocomplete="name"')}${input('Courriel', 'email', v.email, 'type="email" required autocomplete="email"')}${input('Téléphone', 'phone', v.phone, 'type="tel" required autocomplete="tel"')}
 <label>Mot de passe (8 caractères ou plus)<input type="password" name="password" minlength="8" required autocomplete="new-password"></label>
-${role === 'cook' ? `<h2>Votre cuisine</h2>${profileFields(v)}<p class="alert">Votre profil sera visible après vérification de votre permis.</p>` : ''}<button class="btn wide">Créer mon compte</button></form></div>` });
+${role === 'cook' ? `<h2>Votre cuisine</h2>${profileFields(v)}<p class="alert">Votre profil sera visible après vérification de votre permis.</p>` : ''}<label><input type="checkbox" name="terms" value="oui" required> J’accepte les <a href="/conditions" target="_blank">conditions</a> et la <a href="/confidentialite" target="_blank">politique de confidentialité</a>.</label><button class="btn wide">Créer mon compte</button></form></div>` });
 
 const stat = (value, label) => `<div class="card stat"><b>${value}</b><span>${label}</span></div>`;
 const review = cook => (!cook.active ? '<p class="alert error">Votre profil est désactivé. Contactez l’administration.</p>'
@@ -124,6 +124,15 @@ export const admin = ({ cooks, orders, stats, user, path }) => layout({ user, pa
 <h2>Cuisiniers</h2>${cooks.length ? `<div class="grid">${cooks.map(c => `<article class="card pad"><h3>${esc(c.name)}</h3><p><span class="badge ${c.approved && c.active ? 'ready' : 'new'}">${!c.active ? 'Désactivé' : c.approved ? 'En ligne' : 'À vérifier'}</span></p>
 <p class="muted">${esc(c.pickup_address)}, ${esc(c.city)}<br>${esc(c.email)} ${esc(c.phone)}</p><p>Permis : <b>${esc(c.permit)}</b></p>
 ${c.approved ? '' : post(`/admin/cuisinier/${c.id}/approuver`, 'Approuver')}${post(`/admin/cuisinier/${c.id}/toggle`, c.active ? 'Désactiver' : 'Réactiver', 'ghost')}</article>`).join('')}</div>` : empty('Aucune inscription.')}
+<h2>Mot de passe oublié d’un utilisateur</h2><form method="post" action="/admin/reinitialisation" class="card pad">${input('Courriel du compte', 'email', '', 'type="email" required')}<button class="btn">Créer un lien</button></form>
 <h2>Commandes récentes</h2><div class="card pad">${orders.length ? orders.map(o => `<div class="line"><span>n° ${o.id} · ${esc(o.cook_name)} · ${when(o.pickup_at)}</span><span>${money(o.total_cents)} ${badge(o.status)}</span></div>`).join('') : 'Aucune commande.'}</div>` });
 
 export const message = ({ title, text, user, path }) => layout({ user, path, title, body: `<div class="narrow card pad"><h1>${esc(title)}</h1><p>${esc(text)}</p><a class="btn" href="/">Accueil</a></div>` });
+
+export const forgot = ({ user, path }) => layout({ user, path, title: 'Mot de passe oublié', body: `<div class="narrow card pad"><h1>Mot de passe oublié</h1>
+<form method="post" action="/mot-de-passe-oublie">${input('Courriel', 'email', '', 'type="email" required')}<button class="btn wide">Recevoir un lien</button></form></div>` });
+
+export const reset = ({ token, error, user, path }) => layout({ user, path, title: 'Nouveau mot de passe', body: `<div class="narrow card pad"><h1>Nouveau mot de passe</h1>${alert(error)}
+<form method="post" action="/reinitialiser/${esc(token)}"><label>Mot de passe (8 caractères ou plus)<input type="password" name="password" minlength="8" required autocomplete="new-password"></label><button class="btn wide">Enregistrer</button></form></div>` });
+
+export const legalPage = ({ title, sections, user, path }) => layout({ user, path, title, body: `<div class="narrow card pad"><h1>${esc(title)}</h1>${sections.map(([h, t]) => `<h2>${esc(h)}</h2><p>${esc(t)}</p>`).join('')}</div>` });

@@ -73,3 +73,11 @@ UPDATE cooks SET approved = TRUE WHERE user_id IS NULL AND token IS NOT NULL;
 ALTER TABLE dishes ADD COLUMN IF NOT EXISTS ingredients TEXT[] NOT NULL DEFAULT '{}';
 ALTER TABLE dishes ADD COLUMN IF NOT EXISTS photo_id INTEGER REFERENCES photos(id);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS client_id INTEGER REFERENCES users(id);
+
+-- Version 3 : mot de passe oublié et acceptation des conditions.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_accepted_at TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS password_resets (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL
+);

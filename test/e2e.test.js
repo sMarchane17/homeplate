@@ -22,7 +22,8 @@ test('mise à jour depuis la version 1 sans perte de données', async () => {
 test('parcours complet des trois rôles', async () => {
   const db = new PGlite();
   await db.exec(schema);
-  const server = createApp({ db, config, geocode: async a => (a === 'inconnue' ? null : [45.5699, -73.692]) }).listen(4321);
+  const server = createApp({ db, config, mail: async m => { sent.push(m); }, geocode: async a => (a === 'inconnue' ? null : [45.5699, -73.692]) }).listen(4321);
+  const sent = [];
   const row = async sql => (await db.query(sql)).rows[0];
   // Un « navigateur » par personne, avec son témoin de session.
   const browser = () => {
@@ -38,7 +39,7 @@ test('parcours complet des trois rôles', async () => {
   };
   const cook = browser(), client = browser(), admin = browser(), other = browser();
   try {
-    const account = { role: 'cook', name: 'Awa', email: 'awa@x.ca', phone: '514', password: 'secret-123', cook_name: 'Chez <b>Awa', city: 'Laval', pickup_address: '12 rue Secrète', permit: 'P-1' };
+    const account = { role: 'cook', name: 'Awa', email: 'awa@x.ca', phone: '514', password: 'secret-123', terms: 'oui', cook_name: 'Chez <b>Awa', city: 'Laval', pickup_address: '12 rue Secrète', permit: 'P-1' };
     const form = new URLSearchParams(account);
     form.append('tags', 'Africaine'); form.append('tags', 'Halal'); form.append('tags', 'Inventée');
     assert.equal((await cook('/inscription', [...form, ['pickup_address_x', '']].filter(([k]) => k !== 'pickup_address').concat([['pickup_address', 'inconnue']]))).status, 400);
@@ -65,7 +66,7 @@ test('parcours complet des trois rôles', async () => {
     assert.ok(list.includes('Chez &lt;b&gt;Awa'));
 
     assert.ok((await client('/cuisinier/1/commander', { qty_1: '2' })).to.startsWith('/connexion'));
-    assert.equal((await client('/inscription', { role: 'client', name: 'Jean', email: 'jean@x.ca', phone: '438', password: 'secret-456', suite: '//mal.example' })).to, '/');
+    assert.equal((await client('/inscription', { role: 'client', name: 'Jean', email: 'jean@x.ca', phone: '438', password: 'secret-456', terms: 'oui', suite: '//mal.example' })).to, '/');
     const order = { qty_1: '2', phone: '438', pickup_at: '2099-01-05T18:00' };
     const placed = await client('/cuisinier/1/commander', order);
     assert.equal((await row('SELECT total_cents FROM orders')).total_cents, 3700);
@@ -78,8 +79,24 @@ test('parcours complet des trois rôles', async () => {
     for (const p of ['/', '/cuisine/plats?modifier=1', '/cuisine/profil']) assert.equal((await cook(p)).status, 200, p);
     assert.equal((await admin('/admin')).status, 200);
 
+    assert.deepEqual(sent.map(m => m.to), ['awa@x.ca', 'jean@x.ca', 'jean@x.ca'], 'nouvelle commande, acceptée, prête');
+    for (const p of ['/conditions', '/confidentialite']) assert.equal((await other(p)).status, 200);
+    assert.equal((await other('/inscription', { role: 'client', name: 'N', email: 'n@x.ca', phone: '1', password: 'secret-789' })).status, 400, 'conditions obligatoires');
+
+    sent.length = 0;
+    const unknown = await other('/mot-de-passe-oublie', { email: 'personne@x.ca' });
+    assert.equal(sent.length, 0);
+    assert.equal((await other('/mot-de-passe-oublie', { email: 'jean@x.ca' })).text, unknown.text, 'ne révèle pas les comptes');
+    const link = new URL(sent[0].text.match(/http\S+/)[0]).pathname;
+    assert.equal((await other(link, { password: 'court' })).status, 400);
+    assert.equal((await other(link, { password: 'nouveau-mdp-1' })).status, 200);
+    assert.equal((await other(link, { password: 'nouveau-mdp-2' })).status, 400, 'lien à usage unique');
+    assert.equal((await client('/mes-commandes')).status, 303, 'ancienne session fermée');
+    assert.equal((await client('/connexion', { email: 'jean@x.ca', password: 'nouveau-mdp-1' })).to, '/');
+    assert.ok((await admin('/admin/reinitialisation', { email: 'awa@x.ca' })).text.includes('/reinitialiser/'));
+
     await client('/deconnexion', {});
     assert.equal((await client('/mes-commandes')).status, 303);
-    assert.equal((await client('/connexion', { email: 'JEAN@x.ca', password: 'secret-456' })).to, '/');
+    assert.equal((await client('/connexion', { email: 'JEAN@x.ca', password: 'nouveau-mdp-1' })).to, '/');
   } finally { server.close(); await db.close(); }
 });

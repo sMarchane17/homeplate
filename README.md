@@ -29,4 +29,7 @@ Il faut un PostgreSQL (local ou Neon). Tests : `npm test`.
 - Configurer les courriels (Resend) : sinon le cuisinier doit consulter son lien pour voir les commandes.
 
 ## Limites de cette version
-Pas de paiement en ligne, de livraison, d'avis clients ni de réinitialisation du mot de passe.
+Pas de paiement en ligne, de livraison, d'avis clients ni de suppression de compte en libre-service.
+
+## Courriels et contact
+`CONTACT_EMAIL` s'affiche dans les conditions. `RESEND_API_KEY` et `MAIL_FROM` (domaine vérifié chez Resend) activent les courriels.

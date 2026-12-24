@@ -3,6 +3,7 @@ import multer from 'multer';
 import * as views from './views.js';
 import { geocode as osm } from './geocode.js';
 import { TAGS } from './lists.js';
+import { legal } from './legal.js';
 import { newToken, sha, same, hashPassword, checkPassword, limiter } from './auth.js';
 
 const clean = (v, max = 200) => String(v ?? '').trim().slice(0, max);
@@ -19,7 +20,7 @@ const imageType = b => (b.length > 12 && b[0] === 0xff && b[1] === 0xd8 ? 'image
   : b.subarray(8, 12).toString() === 'WEBP' ? 'image/webp' : null);
 const round = n => Math.round(n * 100) / 100; // environ 1 km : le domicile exact reste privé
 
-export function createApp({ db, config, notify = async () => {}, geocode = osm }) {
+export function createApp({ db, config, mail = async () => {}, geocode = osm }) {
   const app = express();
   const one = async (sql, p) => (await db.query(sql, p)).rows[0];
   const all = async (sql, p) => (await db.query(sql, p)).rows;
@@ -27,6 +28,9 @@ export function createApp({ db, config, notify = async () => {}, geocode = osm }
   const orderLimit = limiter(config.ordersPerHour, 3600e3);
   const loginLimit = limiter(10, 15 * 60e3);
   const signupLimit = limiter(10, 3600e3);
+  const resetLimit = limiter(5, 3600e3);
+  // Un courriel qui échoue ne doit jamais bloquer une commande.
+  const email = (to, subject, text) => mail({ to, subject, text }).catch(e => console.error('Courriel non envoyé :', e.message));
   const now = () => localTime(new Date(), config.timeZone);
   const minPickup = () => localTime(new Date(Date.now() + config.leadHours * 3600e3), config.timeZone);
   const send = (req, res, view, data = {}, status = 200) => res.status(status).send(view({ ...data, user: req.user, path: (req.baseUrl + req.path).replace(/(.)\/$/, '$1') }));
@@ -103,6 +107,41 @@ export function createApp({ db, config, notify = async () => {}, geocode = osm }
     res.clearCookie('session').redirect(303, '/');
   }));
 
+  const newReset = async (userId, hours) => {
+    const token = newToken();
+    await db.query('DELETE FROM password_resets WHERE user_id=$1 OR expires_at < now()', [userId]);
+    await db.query(`INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES ($1,$2, now() + make_interval(hours => $3::int))`, [sha(token), userId, hours]);
+    return `${config.baseUrl}/reinitialiser/${token}`;
+  };
+  const findReset = token => one('SELECT user_id FROM password_resets WHERE token_hash=$1 AND expires_at > now()', [sha(token)]);
+  app.get('/mot-de-passe-oublie', (req, res) => send(req, res, views.forgot));
+  app.post('/mot-de-passe-oublie', wrap(async (req, res) => {
+    if (resetLimit(req.ip)) {
+      const user = await one(`SELECT * FROM users WHERE email=$1 AND role <> 'admin'`, [clean(req.body.email, 120).toLowerCase()]);
+      if (user) await email(user.email, 'Nouveau mot de passe HomePlate', `Choisissez un nouveau mot de passe (lien valide 1 heure) :\n${await newReset(user.id, 1)}\n\nSi vous n’avez rien demandé, ignorez ce message.`);
+    }
+    // Même réponse que le compte existe ou non.
+    message(req, res, 'Vérifiez vos courriels', 'Si un compte existe avec ce courriel, un lien vient d’être envoyé. Sinon, ou s’il n’arrive pas, contactez-nous.');
+  }));
+  app.get('/reinitialiser/:token', wrap(async (req, res) => (await findReset(req.params.token)
+    ? send(req, res, views.reset, { token: req.params.token })
+    : message(req, res, 'Lien expiré', 'Demandez un nouveau lien.', 400))));
+  app.post('/reinitialiser/:token', wrap(async (req, res) => {
+    const reset = await findReset(req.params.token);
+    if (!reset) return message(req, res, 'Lien expiré', 'Demandez un nouveau lien.', 400);
+    const password = String(req.body.password || '').slice(0, 200);
+    if (password.length < 8) return send(req, res, views.reset, { token: req.params.token, error: 'Au moins 8 caractères.' }, 400);
+    await db.query('UPDATE users SET password_hash=$1 WHERE id=$2', [await hashPassword(password), reset.user_id]);
+    await db.query('DELETE FROM password_resets WHERE user_id=$1', [reset.user_id]);
+    await db.query('DELETE FROM sessions WHERE user_id=$1', [reset.user_id]); // déconnecte partout
+    message(req, res, 'Mot de passe changé', 'Vous pouvez maintenant vous connecter.');
+  }));
+
+  const pages = legal(config.contactEmail || '[courriel de contact à configurer]');
+  for (const [slug, [title, sections]] of Object.entries(pages)) {
+    app.get(`/${slug}`, (req, res) => send(req, res, views.legalPage, { title, sections }));
+  }
+
   app.get('/inscription', (req, res) => send(req, res, views.signup, { role: req.query.role === 'cuisinier' ? 'cook' : 'client', values: {}, next: safePath(req.query.suite) }));
 
   // Lit et valide le profil d'un cuisinier. La position vient de l'adresse.
@@ -132,6 +171,7 @@ export function createApp({ db, config, notify = async () => {}, geocode = osm }
     const name = clean(req.body.name, 80), email = clean(req.body.email, 120).toLowerCase(), phone = clean(req.body.phone, 30);
     const password = String(req.body.password || '').slice(0, 200);
     if (!name || !phone || !/^\S+@\S+\.\S+$/.test(email)) return fail('Indiquez votre nom, un courriel valide et votre téléphone.');
+    if (req.body.terms !== 'oui') return fail('Acceptez les conditions pour créer un compte.');
     if (password.length < 8) return fail('Le mot de passe doit contenir au moins 8 caractères.');
     if (await one('SELECT 1 FROM users WHERE email=$1', [email])) return fail('Un compte existe déjà avec ce courriel.');
     let profile;
@@ -140,7 +180,7 @@ export function createApp({ db, config, notify = async () => {}, geocode = osm }
       if (read.error) return fail(read.error);
       profile = read.profile;
     }
-    const user = await one('INSERT INTO users (role, name, email, phone, password_hash) VALUES ($1,$2,$3,$4,$5) RETURNING *',
+    const user = await one('INSERT INTO users (role, name, email, phone, password_hash, terms_accepted_at) VALUES ($1,$2,$3,$4,$5, now()) RETURNING *',
       [role, name, email, phone, await hashPassword(password)]);
     if (profile) {
       const p = profile;
@@ -196,7 +236,7 @@ export function createApp({ db, config, notify = async () => {}, geocode = osm }
         SELECT o.id, x.name, x.price_cents, x.qty FROM o, jsonb_to_recordset($9::jsonb) AS x(name text, price_cents int, qty int))
       SELECT id FROM o`,
       [cook.id, req.user.id, token, req.user.name, phone, pickup, clean(req.body.note, 300), total, JSON.stringify(items)]);
-    await notify(cook, { id: order.id, pickup_at: pickup }).catch(e => console.error('Avis non envoyé :', e.message));
+    await email(cook.email, `Nouvelle commande n° ${order.id}`, `Ramassage : ${pickup.replace('T', ' à ')}\nAcceptez ou refusez : ${config.baseUrl}/cuisine`);
     res.redirect(303, `/commande/${token}`);
   }));
 
@@ -234,7 +274,12 @@ export function createApp({ db, config, notify = async () => {}, geocode = osm }
   }));
   kitchen.post('/commande/:order/:status', wrap(async (req, res) => {
     const from = { accepted: 'new', refused: 'new', ready: 'accepted', done: 'ready' }[req.params.status];
-    if (from) await db.query('UPDATE orders SET status=$1 WHERE id=$2 AND cook_id=$3 AND status=$4', [req.params.status, id(req.params.order), req.cook.id, from]);
+    const order = from && await one('UPDATE orders SET status=$1 WHERE id=$2 AND cook_id=$3 AND status=$4 RETURNING *', [req.params.status, id(req.params.order), req.cook.id, from]);
+    const news = { accepted: 'a été acceptée', ready: 'est prête', refused: 'a été refusée. Ne payez rien' }[req.params.status];
+    if (order && news) {
+      const client = await one('SELECT email FROM users WHERE id=$1', [order.client_id]);
+      if (client) await email(client.email, `Commande n° ${order.id}`, `Votre commande chez ${req.cook.name} ${news}.\n${config.baseUrl}/commande/${order.public_token}`);
+    }
     res.redirect(303, '/cuisine');
   }));
 
@@ -297,6 +342,12 @@ export function createApp({ db, config, notify = async () => {}, geocode = osm }
     const sql = { approuver: 'UPDATE cooks SET approved=TRUE, active=TRUE WHERE id=$1', toggle: 'UPDATE cooks SET active = NOT active WHERE id=$1' }[req.params.action];
     if (sql) await db.query(sql, [id(req.params.id)]);
     res.redirect(303, '/admin');
+  }));
+  // Secours quand les courriels ne sont pas configurés : l'admin transmet lui-même le lien.
+  admin.post('/reinitialisation', wrap(async (req, res) => {
+    const user = await one(`SELECT * FROM users WHERE email=$1 AND role <> 'admin'`, [clean(req.body.email, 120).toLowerCase()]);
+    if (!user) return message(req, res, 'Introuvable', 'Aucun compte avec ce courriel.', 404);
+    message(req, res, 'Lien à transmettre (24 h)', await newReset(user.id, 24));
   }));
   app.use('/admin', admin);
 
