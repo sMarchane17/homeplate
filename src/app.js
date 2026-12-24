@@ -3,7 +3,7 @@ import express from 'express';
 import multer from 'multer';
 import * as views from './views.js';
 import { geocode as osm } from './geocode.js';
-import { TAGS } from './lists.js';
+import { TAGS, ALLERGENS } from './lists.js';
 import { legal } from './legal.js';
 import { newToken, sha, same, hashPassword, checkPassword, limiter } from './auth.js';
 
@@ -77,7 +77,7 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
   app.use(wrap(async (req, res, next) => {
     const token = /(?:^|;\s*)session=([\w-]+)/.exec(req.headers.cookie || '')?.[1];
     req.token = token;
-    req.user = token && await one(`SELECT u.id, u.role, u.name, u.email, u.phone FROM sessions s JOIN users u ON u.id=s.user_id
+    req.user = token && await one(`SELECT u.id, u.role, u.name, u.email, u.phone, u.blocked FROM sessions s JOIN users u ON u.id=s.user_id
       WHERE s.token_hash=$1 AND s.expires_at > now()`, [sha(token)]);
     next();
   }));
@@ -165,6 +165,51 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
     message(req, res, 'Mot de passe changé', 'Vous pouvez maintenant vous connecter.');
   }));
 
+  // ---------- Mon compte ----------
+  const signedIn = only('client', 'cook');
+  const showAccount = (req, res, extra = {}) => send(req, res, views.account, extra, extra.error ? 400 : 200);
+  app.get('/compte', signedIn, (req, res) => showAccount(req, res, { saved: req.query.ok === '1' }));
+  app.post('/compte', signedIn, wrap(async (req, res) => {
+    const name = clean(req.body.name, 80), phone = clean(req.body.phone, 30);
+    if (!name || !phone) return showAccount(req, res, { error: 'Indiquez votre nom et votre téléphone.' });
+    await db.query('UPDATE users SET name=$1, phone=$2 WHERE id=$3', [name, phone, req.user.id]);
+    res.redirect(303, '/compte?ok=1');
+  }));
+  const passwordOk = async req => accountLimit(req.user.email)
+    && checkPassword(String(req.body.current || '').slice(0, 200), (await one('SELECT password_hash FROM users WHERE id=$1', [req.user.id])).password_hash);
+  app.post('/compte/mot-de-passe', signedIn, wrap(async (req, res) => {
+    const password = String(req.body.password || '').slice(0, 200);
+    if (password.length < 8) return showAccount(req, res, { error: 'Le nouveau mot de passe doit contenir au moins 8 caractères.' });
+    if (!await passwordOk(req)) return showAccount(req, res, { error: 'Mot de passe actuel incorrect, ou trop d’essais.' });
+    await db.query('UPDATE users SET password_hash=$1 WHERE id=$2', [await hashPassword(password), req.user.id]);
+    await db.query('DELETE FROM password_resets WHERE user_id=$1', [req.user.id]);
+    await db.query('DELETE FROM sessions WHERE user_id=$1 AND token_hash <> $2', [req.user.id, sha(req.token)]); // autres appareils
+    res.redirect(303, '/compte?ok=1');
+  }));
+  // Suppression : les renseignements personnels sont effacés, l'historique des commandes reste anonyme.
+  app.post('/compte/supprimer', signedIn, wrap(async (req, res) => {
+    const userId = req.user.id;
+    if (!await passwordOk(req)) return showAccount(req, res, { error: 'Mot de passe actuel incorrect, ou trop d’essais.' });
+    if (req.user.blocked) return showAccount(req, res, { error: 'Ce compte est bloqué. Contactez-nous pour le supprimer.' });
+    const cook = await one('SELECT * FROM cooks WHERE user_id=$1', [userId]);
+    const busy = await one(`SELECT 1 FROM orders o LEFT JOIN reports r ON r.order_id=o.id
+      WHERE (o.client_id=$1 OR o.cook_id=$2) AND (o.status IN ('new','accepted','ready') OR r.status='open') LIMIT 1`, [userId, cook?.id || 0]);
+    if (busy) return showAccount(req, res, { error: 'Terminez ou annulez vos commandes en cours (et attendez la fin des signalements) avant de supprimer le compte.' });
+    if (cook) {
+      const photos = [cook.photo_id, cook.permit_doc_id, ...(await all('SELECT photo_id FROM dishes WHERE cook_id=$1', [cook.id])).map(d => d.photo_id)].filter(Boolean);
+      await db.query(`UPDATE cooks SET active=FALSE, approved=FALSE, name='Cuisinier retiré', email='', pickup_address='', neighborhood='', interac='', bio='', photo_id=NULL, permit_doc_id=NULL, lat=0, lng=0 WHERE id=$1`, [cook.id]);
+      await db.query('UPDATE dishes SET available=FALSE, photo_id=NULL WHERE cook_id=$1', [cook.id]);
+      await db.query('DELETE FROM photos WHERE id = ANY($1::int[])', [photos]);
+    }
+    await db.query(`UPDATE orders SET customer_name='Compte supprimé', customer_phone='', note='' WHERE client_id=$1`, [userId]);
+    await db.query(`UPDATE users SET name='Compte supprimé', email='supprime-'||id||'@invalide', phone='', password_hash='', deleted_at=now() WHERE id=$1`, [userId]);
+    await db.query('DELETE FROM sessions WHERE user_id=$1', [userId]);
+    await db.query('DELETE FROM password_resets WHERE user_id=$1', [userId]);
+    res.clearCookie('session');
+    req.user = null;
+    message(req, res, 'Compte supprimé', 'Vos renseignements personnels ont été effacés.');
+  }));
+
   const pages = legal(config.contactEmail || '[courriel de contact à configurer]');
   for (const [slug, [title, sections]] of Object.entries(pages)) {
     app.get(`/${slug}`, (req, res) => send(req, res, views.legalPage, { title, sections }));
@@ -241,7 +286,11 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
   const showMenu = async (req, res, cook, error) => {
     const dishes = await all('SELECT * FROM dishes WHERE cook_id=$1 AND available ORDER BY id', [cook.id]);
     const reviews = await all('SELECT rating, comment FROM reviews WHERE cook_id=$1 ORDER BY created_at DESC LIMIT 20', [cook.id]);
-    send(req, res, views.menu, { cook, dishes, reviews, minPickup: minPickup(), error }, error ? 400 : 200);
+    const day = minPickup().slice(0, 10);
+    const sold = await all(`SELECT i.dish_id, sum(i.qty)::int AS n FROM order_items i JOIN orders o ON o.id=i.order_id
+      WHERE o.cook_id=$1 AND o.status <> 'refused' AND left(o.pickup_at, 10)=$2 GROUP BY i.dish_id`, [cook.id, day]);
+    for (const d of dishes) d.left = d.daily_qty && Math.max(d.daily_qty - (sold.find(s => s.dish_id === d.id)?.n || 0), 0);
+    send(req, res, views.menu, { cook, dishes, reviews, minPickup: minPickup(), day, error }, error ? 400 : 200);
   };
   app.get('/cuisinier/:id', wrap(async (req, res) => {
     const cook = await findCook(id(req.params.id));
@@ -251,26 +300,37 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
   app.post('/cuisinier/:id/commander', only('client', 'cook', 'admin'), wrap(async (req, res) => {
     const cook = await findCook(id(req.params.id));
     if (!cook) return notFound(req, res);
+    if (req.user.blocked) return showMenu(req, res, cook, 'Votre compte ne peut plus commander. Contactez-nous.');
     const dishes = await all('SELECT * FROM dishes WHERE cook_id=$1 AND available', [cook.id]);
-    const items = dishes.map(d => ({ name: d.name, price_cents: d.price_cents, qty: Number(req.body[`qty_${d.id}`] || 0) }))
+    const items = dishes.map(d => ({ dish_id: d.id, name: d.name, price_cents: d.price_cents, qty: Number(req.body[`qty_${d.id}`] || 0) }))
       .filter(d => Number.isInteger(d.qty) && d.qty > 0 && d.qty <= 20);
     const phone = clean(req.body.phone, 30), pickup = clean(req.body.pickup_at, 16);
     if (!items.length) return showMenu(req, res, cook, 'Choisissez au moins un plat.');
     if (!phone) return showMenu(req, res, cook, 'Indiquez votre téléphone.');
     if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(pickup) || pickup < minPickup()) return showMenu(req, res, cook, `Choisissez un ramassage au moins ${config.leadHours} h à l’avance.`);
     if (pickup > localTime(new Date(Date.now() + 30 * 86400e3), config.timeZone)) return showMenu(req, res, cook, 'Choisissez un ramassage dans les 30 prochains jours.');
+    const weekday = new Date(`${pickup.slice(0, 10)}T12:00Z`).getUTCDay(), time = pickup.slice(11);
+    if (!cook.pickup_days.includes(weekday) || time < cook.pickup_from || time > cook.pickup_to) return showMenu(req, res, cook, 'Ce cuisinier n’offre pas le ramassage à ce moment. Consultez ses jours et heures.');
     const waiting = await one(`SELECT count(*)::int AS n FROM orders WHERE client_id=$1 AND status='new'`, [req.user.id]);
     if (waiting.n >= 3) return showMenu(req, res, cook, 'Vous avez déjà 3 commandes en attente.');
     if (!orderLimit(req.user.id)) return showMenu(req, res, cook, 'Trop de commandes. Réessayez plus tard.');
     const total = items.reduce((t, i) => t + i.price_cents * i.qty, 0);
     const token = newToken();
-    const order = await one(`WITH o AS (
+    let order;
+    try {
+      order = await one(`WITH o AS (
         INSERT INTO orders (cook_id, client_id, public_token, customer_name, customer_phone, pickup_at, note, total_cents)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id),
-      i AS (INSERT INTO order_items (order_id, name, price_cents, qty)
-        SELECT o.id, x.name, x.price_cents, x.qty FROM o, jsonb_to_recordset($9::jsonb) AS x(name text, price_cents int, qty int))
+      i AS (INSERT INTO order_items (order_id, dish_id, name, price_cents, qty)
+        SELECT o.id, x.dish_id, x.name, x.price_cents, x.qty FROM o, jsonb_to_recordset($9::jsonb) AS x(dish_id int, name text, price_cents int, qty int))
       SELECT id FROM o`,
       [cook.id, req.user.id, token, req.user.name, phone, pickup, clean(req.body.note, 300), total, JSON.stringify(items)]);
+    } catch (e) {
+      const full = /QUANTITE:(\d+):(\d+)/.exec(e.message);
+      if (!full) throw e;
+      const dish = dishes.find(d => d.id === Number(full[1]));
+      return showMenu(req, res, cook, `« ${dish.name} » : il reste ${full[2]} portion(s) pour ce jour-là.`);
+    }
     await email(cook.email, `Nouvelle commande n° ${order.id}`, `Ramassage : ${pickup.replace('T', ' à ')}\nAcceptez ou refusez : ${config.baseUrl}/cuisine`);
     res.redirect(303, `/commande/${token}`);
   }));
@@ -285,14 +345,24 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
     const report = await one('SELECT * FROM reports WHERE order_id=$1', [order.id]);
     const review = await one('SELECT * FROM reviews WHERE order_id=$1', [order.id]);
     const mine = Boolean(req.user) && req.user.id === order.client_id;
-    send(req, res, views.order, { order: (await withItems([order]))[0], report, review, mine });
+    const canCancel = mine && (order.status === 'new' || (order.status === 'accepted' && order.pickup_at >= minPickup()));
+    send(req, res, views.order, { order: (await withItems([order]))[0], report, review, mine, canCancel });
   }));
   const myOrder = req => one('SELECT * FROM orders WHERE public_token=$1 AND client_id=$2', [req.params.token, req.user.id]);
   const anyone = only('client', 'cook', 'admin');
   app.post('/commande/:token/annuler', anyone, wrap(async (req, res) => {
     const o = await myOrder(req);
     if (!o) return notFound(req, res);
-    await db.query(`UPDATE orders SET status='refused' WHERE id=$1 AND status='new'`, [o.id]);
+    // Après acceptation, le client peut annuler seulement avant le délai de préparation.
+    const late = o.pickup_at < minPickup();
+    const reason = clean(req.body.reason, 300);
+    const done = await one(`UPDATE orders SET status='refused', cancelled_by='client', cancel_reason=$2
+      WHERE id=$1 AND (status='new' OR (status='accepted' AND NOT $3::boolean)) RETURNING id`, [o.id, reason, late]);
+    if (!done) return message(req, res, 'Annulation impossible', `Il est trop tard pour annuler en ligne (moins de ${config.leadHours} h, ou commande déjà prête). Appelez le cuisinier.`, 400);
+    if (o.status === 'accepted') {
+      const cook = await one('SELECT email FROM cooks WHERE id=$1', [o.cook_id]);
+      await email(cook.email, `Commande n° ${o.id} annulée par le client`, `${reason}\n${config.baseUrl}/cuisine`);
+    }
     res.redirect(303, `/commande/${o.public_token}`);
   }));
   app.post('/commande/:token/signaler', anyone, wrap(async (req, res) => {
@@ -336,6 +406,18 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
     };
     send(req, res, views.kitchenOrders, { cook: req.cook, stats, orders: await withItems(orders) });
   }));
+  kitchen.post('/commande/:order/annuler', wrap(async (req, res) => {
+    const reason = clean(req.body.reason, 300);
+    if (!reason) return message(req, res, 'Raison obligatoire', 'Expliquez au client pourquoi vous annulez.', 400);
+    const o = await one(`UPDATE orders SET status='refused', cancelled_by='cuisinier', cancel_reason=$3 WHERE id=$1 AND cook_id=$2 AND status IN ('accepted','ready') RETURNING *`,
+      [id(req.params.order), req.cook.id, reason]);
+    if (o) {
+      const client = await one('SELECT email FROM users WHERE id=$1', [o.client_id]);
+      if (client) await email(client.email, `Commande n° ${o.id} annulée`, `${req.cook.name} a annulé votre commande : ${reason}\nSi vous avez déjà payé, le cuisinier doit vous rembourser.\n${config.baseUrl}/commande/${o.public_token}`);
+    }
+    res.redirect(303, '/cuisine');
+  }));
+
   kitchen.post('/commande/:order/:status', wrap(async (req, res) => {
     const from = { accepted: 'new', refused: 'new', ready: 'accepted', done: 'ready' }[req.params.status];
     const order = from && await one('UPDATE orders SET status=$1 WHERE id=$2 AND cook_id=$3 AND status=$4 RETURNING *', [req.params.status, id(req.params.order), req.cook.id, from]);
@@ -345,6 +427,15 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
       if (client) await email(client.email, `Commande n° ${order.id}`, `Votre commande chez ${req.cook.name} ${news}.\n${config.baseUrl}/commande/${order.public_token}`);
     }
     res.redirect(303, '/cuisine');
+  }));
+
+  kitchen.post('/horaires', wrap(async (req, res) => {
+    const days = uniq(list(req.body.days).map(Number)).filter(d => Number.isInteger(d) && d >= 0 && d <= 6);
+    const from = clean(req.body.from, 5), to = clean(req.body.to, 5);
+    const valid = v => /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+    if (!days.length || !valid(from) || !valid(to) || from >= to) return message(req, res, 'Horaires invalides', 'Choisissez au moins un jour, et une heure de fin après l’heure de début.', 400);
+    await db.query('UPDATE cooks SET pickup_days=$1, pickup_from=$2, pickup_to=$3 WHERE id=$4', [days, from, to, req.cook.id]);
+    res.redirect(303, '/cuisine/profil?ok=1');
   }));
 
   const showDishes = async (req, res, extra = {}) => {
@@ -359,15 +450,20 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
     const cents = Math.round(Number(String(req.body.price || '').replace(',', '.')) * 100);
     const ingredients = uniq(list(req.body.ingredients).map(i => clean(i, 40)).filter(Boolean)).slice(0, 30);
     if (!name || !(cents >= 100 && cents <= 50000)) return showDishes(req, res, { error: 'Indiquez un nom et un prix entre 1 $ et 500 $.' });
+    const allergens = uniq(list(req.body.allergens).filter(a => ALLERGENS.includes(a)));
+    if (!allergens.length && req.body.no_allergen !== 'oui') return showDishes(req, res, { error: 'Cochez les allergènes du plat, ou « Aucun de ces allergènes ».' });
+    const qty = clean(req.body.daily_qty, 4);
+    const dailyQty = qty === '' ? null : Number(qty);
+    if (dailyQty !== null && !(Number.isInteger(dailyQty) && dailyQty >= 1 && dailyQty <= 500)) return showDishes(req, res, { error: 'La quantité par jour doit être entre 1 et 500, ou vide.' });
     const file = fileOf(req, 'photo');
     if (file && !imageType(file.buffer)) return showDishes(req, res, { error: 'La photo doit être en JPEG, PNG ou WebP.' });
     const photo = await savePhoto(file);
     if (dishId) {
-      await db.query('UPDATE dishes SET name=$1, description=$2, price_cents=$3, ingredients=$4, photo_id=COALESCE($5, photo_id) WHERE id=$6 AND cook_id=$7',
-        [name, description, cents, ingredients, photo, dishId, req.cook.id]);
+      await db.query('UPDATE dishes SET name=$1, description=$2, price_cents=$3, ingredients=$4, photo_id=COALESCE($5, photo_id), allergens=$8, allergens_declared=TRUE, daily_qty=$9 WHERE id=$6 AND cook_id=$7',
+        [name, description, cents, ingredients, photo, dishId, req.cook.id, allergens, dailyQty]);
     } else {
-      await db.query('INSERT INTO dishes (cook_id, name, description, price_cents, ingredients, photo_id) VALUES ($1,$2,$3,$4,$5,$6)',
-        [req.cook.id, name, description, cents, ingredients, photo]);
+      await db.query('INSERT INTO dishes (cook_id, name, description, price_cents, ingredients, photo_id, allergens, allergens_declared, daily_qty) VALUES ($1,$2,$3,$4,$5,$6,$7,TRUE,$8)',
+        [req.cook.id, name, description, cents, ingredients, photo, allergens, dailyQty]);
     }
     res.redirect(303, '/cuisine/plats');
   });
@@ -403,14 +499,17 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
   const admin = express.Router();
   admin.use(only('admin'));
   admin.get('/', wrap(async (req, res) => {
-    const cooks = await all('SELECT c.*, u.phone FROM cooks c LEFT JOIN users u ON u.id=c.user_id ORDER BY c.approved, c.id DESC');
+    const cooks = await all('SELECT c.*, u.phone FROM cooks c LEFT JOIN users u ON u.id=c.user_id WHERE u.deleted_at IS NULL ORDER BY c.approved, c.id DESC');
     const orders = await all('SELECT o.*, c.name AS cook_name FROM orders o JOIN cooks c ON c.id=o.cook_id ORDER BY o.id DESC LIMIT 50');
     const stats = await one(`SELECT (SELECT count(*) FROM users WHERE role='client')::int AS clients, (SELECT count(*) FROM orders)::int AS orders,
       (SELECT coalesce(sum(total_cents),0) FROM orders WHERE status='done')::int AS sales`);
     const reports = await all(`SELECT r.*, o.total_cents, o.customer_name, o.customer_phone, c.name AS cook_name, c.id AS cook_id FROM reports r
       JOIN orders o ON o.id=r.order_id JOIN cooks c ON c.id=o.cook_id ORDER BY (r.status='open') DESC, (r.kind='sante') DESC, r.id DESC LIMIT 50`);
     const log = await all('SELECT * FROM audit_log ORDER BY id DESC LIMIT 30');
-    send(req, res, views.admin, { cooks, orders, stats, reports, log });
+    const clients = await all(`SELECT u.id, u.name, u.email, u.phone, u.blocked, count(o.id)::int AS orders,
+      count(o.id) FILTER (WHERE o.cancelled_by='client')::int AS cancelled FROM users u LEFT JOIN orders o ON o.client_id=u.id
+      WHERE u.role='client' AND u.deleted_at IS NULL GROUP BY u.id ORDER BY u.blocked DESC, u.id DESC LIMIT 200`);
+    send(req, res, views.admin, { cooks, orders, stats, reports, log, clients });
   }));
   admin.post('/cuisinier/:id/:action', wrap(async (req, res) => {
     const cookId = id(req.params.id), action = req.params.action, note = clean(req.body.note, 500);
@@ -426,6 +525,13 @@ export function createApp({ db, config, mail = async () => {}, geocode = osm }) 
     } else if (action === 'toggle') await db.query('UPDATE cooks SET active = NOT active WHERE id=$1', [cookId]);
     else return notFound(req, res);
     await audit(`cuisinier:${action}`, cookId);
+    res.redirect(303, '/admin');
+  }));
+  admin.post('/client/:id/blocage', wrap(async (req, res) => {
+    const u = await one(`UPDATE users SET blocked = NOT blocked WHERE id=$1 AND role='client' RETURNING id, blocked`, [id(req.params.id)]);
+    if (!u) return notFound(req, res);
+    if (u.blocked) await db.query(`UPDATE orders SET status='refused', cancelled_by='admin' WHERE client_id=$1 AND status='new'`, [u.id]);
+    await audit(u.blocked ? 'client:bloqué' : 'client:débloqué', u.id);
     res.redirect(303, '/admin');
   }));
   // Secours quand les courriels ne sont pas configurés : l'admin transmet lui-même le lien.

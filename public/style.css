@@ -54,3 +54,4 @@ fieldset{border:1px solid var(--line);border-radius:14px;margin:14px 0;padding:1
 .empty{text-align:center;padding:40px 16px;color:var(--muted)}.empty div{font-size:3rem}summary{cursor:pointer;margin-top:24px;font-weight:600}
 @media(max-width:780px){.order-layout{grid-template-columns:minmax(0,1fr)}.summary{position:static}.two{grid-template-columns:1fr}header{position:static}}
 .test-banner{margin:0;padding:6px 12px;text-align:center;background:#2a201b;color:#ffd76a;font-size:.85rem;font-weight:700}
+.allergens{margin:6px 0;font-size:.86rem;font-weight:600;color:var(--brand-dark)}

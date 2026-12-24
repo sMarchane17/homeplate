@@ -3,7 +3,7 @@ export const legal = contact => ({
   conditions: ['Conditions d’utilisation', [
     ['Le service', 'HomePlate met en relation des clients et des cuisiniers indépendants pour des repas à ramasser. HomePlate ne prépare pas les plats et ne fait pas de livraison.'],
     ['Cuisiniers', 'Chaque cuisinier déclare détenir les permis et avis exigés, respecter les règles d’hygiène, et indiquer honnêtement les ingrédients et allergènes. Il est responsable de ses plats, de ses prix et de ses taxes. L’approbation d’un profil ne garantit pas la qualité ni la salubrité des plats.'],
-    ['Commandes et paiement', 'Une commande n’est confirmée que lorsque le cuisinier l’accepte. Le client paie directement le cuisinier. Les annulations et remboursements se règlent avec le cuisinier.'],
+    ['Commandes et paiement', 'Une commande n’est confirmée que lorsque le cuisinier l’accepte. Le client paie directement le cuisinier. Le client peut annuler en ligne tant que la commande n’est pas acceptée, puis jusqu’au délai minimal avant le ramassage tant qu’elle n’est pas prête. Le cuisinier qui annule donne une raison et rembourse tout montant déjà reçu. Les autres remboursements se règlent avec le cuisinier.'],
     ['Allergies', 'En cas d’allergie, confirmez les ingrédients avec le cuisinier avant de commander. Les listes sont fournies par les cuisiniers.'],
     ['Comptes', 'Gardez votre mot de passe secret. Un compte peut être désactivé en cas de fausse information, d’abus ou de risque pour la santé.'],
     ['Contact', contact],
@@ -15,6 +15,6 @@ export const legal = contact => ({
     ['Position', 'Avec « Près de moi », votre position reste dans votre navigateur. La position publique d’un cuisinier est arrondie à environ 1 km.'],
     ['Fournisseurs', 'Les données sont traitées par nos fournisseurs d’hébergement, de base de données et de courriel, qui peuvent se trouver hors du Québec, notamment aux États-Unis. L’adresse des cuisiniers est envoyée à OpenStreetMap pour trouver sa position.'],
     ['Témoins', 'Un seul témoin, nécessaire pour garder la session ouverte (30 jours).'],
-    ['Vos droits', `Vous pouvez demander à consulter, corriger ou supprimer vos renseignements. Responsable de la protection des renseignements : ${contact}`],
+    ['Vos droits', `Vous pouvez corriger votre nom et votre téléphone et supprimer votre compte depuis « Mon compte » ; l’historique des commandes est alors conservé sans vos coordonnées. Vous pouvez aussi demander à consulter vos renseignements. Responsable de la protection des renseignements : ${contact}`],
   ]],
 });

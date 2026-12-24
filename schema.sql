@@ -111,3 +111,30 @@ CREATE TABLE IF NOT EXISTS audit_log (
   target TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Version 5 : horaires, quantités par jour, annulations, allergènes, blocage et suppression de compte.
+ALTER TABLE cooks ADD COLUMN IF NOT EXISTS pickup_days INTEGER[] NOT NULL DEFAULT '{0,1,2,3,4,5,6}';
+ALTER TABLE cooks ADD COLUMN IF NOT EXISTS pickup_from TEXT NOT NULL DEFAULT '10:00';
+ALTER TABLE cooks ADD COLUMN IF NOT EXISTS pickup_to TEXT NOT NULL DEFAULT '20:00';
+ALTER TABLE dishes ADD COLUMN IF NOT EXISTS daily_qty INTEGER CHECK (daily_qty > 0);
+ALTER TABLE dishes ADD COLUMN IF NOT EXISTS allergens TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE dishes ADD COLUMN IF NOT EXISTS allergens_declared BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS dish_id INTEGER REFERENCES dishes(id);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS cancelled_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS cancel_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS blocked BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+-- La limite par jour est vérifiée dans la base : le plat est verrouillé, donc deux commandes simultanées ne la dépassent pas.
+CREATE OR REPLACE FUNCTION check_daily_qty() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE lim INTEGER; used INTEGER;
+BEGIN
+  SELECT daily_qty INTO lim FROM dishes WHERE id = NEW.dish_id FOR UPDATE;
+  IF lim IS NULL THEN RETURN NEW; END IF;
+  SELECT coalesce(sum(i.qty), 0) INTO used FROM order_items i JOIN orders o ON o.id = i.order_id
+    WHERE i.dish_id = NEW.dish_id AND o.status <> 'refused'
+    AND left(o.pickup_at, 10) = (SELECT left(pickup_at, 10) FROM orders WHERE id = NEW.order_id);
+  IF used + NEW.qty > lim THEN RAISE EXCEPTION 'QUANTITE:%:%', NEW.dish_id, greatest(lim - used, 0); END IF;
+  RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS order_items_daily_qty ON order_items;
+CREATE TRIGGER order_items_daily_qty BEFORE INSERT ON order_items FOR EACH ROW EXECUTE FUNCTION check_daily_qty();

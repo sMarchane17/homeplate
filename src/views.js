@@ -1,10 +1,13 @@
-import { TAGS, INGREDIENTS } from './lists.js';
+import { TAGS, INGREDIENTS, ALLERGENS, DAYS } from './lists.js';
 
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = c => (c / 100).toLocaleString('fr-CA', { style: 'currency', currency: 'CAD' });
 const when = s => new Date(`${s}:00Z`).toLocaleString('fr-CA', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' });
 const STATUS = { new: 'En attente', accepted: 'Acceptée', ready: 'Prête', done: 'Remise', refused: 'Refusée' };
-const badge = s => `<span class="badge ${s}">${STATUS[s]}</span>`;
+const badge = (s, cancelled) => `<span class="badge ${s}">${cancelled ? 'Annulée' : STATUS[s]}</span>`;
+const allergenLine = d => (d.allergens?.length ? `<p class="allergens">⚠️ Allergènes : ${esc(d.allergens.join(', '))}</p>`
+  : `<p class="muted small">${d.allergens_declared ? 'Aucun allergène prioritaire déclaré' : 'Allergènes non précisés : demandez au cuisinier'}</p>`);
+const hours = c => `${c.pickup_days.length === 7 ? 'Tous les jours' : [1, 2, 3, 4, 5, 6, 0].filter(d => c.pickup_days.includes(d)).map(d => DAYS[d]).join(', ')}, de ${esc(c.pickup_from)} à ${esc(c.pickup_to)}`;
 const place = c => esc([c.neighborhood, c.city].filter(Boolean).join(', '));
 const chips = a => (a?.length ? `<p class="chips">${a.map(t => `<span>${esc(t)}</span>`).join('')}</p>` : '');
 const img = (photo, alt, cls = 'thumb') => (photo ? `<img class="${cls}" src="/photo/${Number(photo)}" alt="${esc(alt)}" loading="lazy">`
@@ -20,6 +23,7 @@ function layout({ user, path = '', title, body, refresh, testEnv }) {
   if (user?.role === 'client') nav.push(link('/mes-commandes', 'Mes commandes'));
   if (user?.role === 'cook') nav.push(link('/cuisine', 'Tableau de bord'), link('/cuisine/plats', 'Mes plats'), link('/cuisine/profil', 'Profil'), link('/mes-commandes', 'Mes achats'));
   if (user?.role === 'admin') nav.push(link('/admin', 'Administration'));
+  if (user && user.role !== 'admin') nav.push(link('/compte', 'Mon compte'));
   nav.push(user ? post('/deconnexion', 'Déconnexion', 'ghost') : `${link('/connexion', 'Connexion')}${link('/inscription', 'Inscription')}`);
   return `<!doctype html><html lang="fr-CA"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 ${refresh ? `<meta http-equiv="refresh" content="${refresh}">` : ''}<title>${esc(title)} · HomePlate</title><link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#c2461f"><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
@@ -38,10 +42,10 @@ ${cooks.length ? `<div class="grid" id="cooks">${cooks.map(c => `<a class="card 
 ${img(c.photo_id || c.dish_photo, c.name, 'cover')}<div class="pad"><h3>${esc(c.name)}</h3>${c.rating ? `<p>★ ${Number(c.rating).toFixed(1)}</p>` : ''}<p class="muted">📍 ${place(c)} · ${c.dish_count} plat${c.dish_count > 1 ? 's' : ''}</p>
 ${c.tags.length ? chips(c.tags.slice(0, 3)) : `<p>${esc(c.specialty)}</p>`}</div></a>`).join('')}</div>` : empty('Aucun cuisinier ne correspond pour le moment.', '<a class="btn" href="/inscription?role=cuisinier">Devenir cuisinier</a>')}` });
 
-export const menu = ({ cook, dishes, reviews = [], minPickup, error, user, path, testEnv }) => layout({ user, path, testEnv, title: cook.name, body: `
-<section class="profile">${img(cook.photo_id, cook.name, 'avatar')}<div><h1>${esc(cook.name)}</h1><p class="muted">📍 ${place(cook)}</p>${chips(cook.tags)}<p>${esc(cook.bio)}</p></div></section>
+export const menu = ({ cook, dishes, reviews = [], minPickup, day, error, user, path, testEnv }) => layout({ user, path, testEnv, title: cook.name, body: `
+<section class="profile">${img(cook.photo_id, cook.name, 'avatar')}<div><h1>${esc(cook.name)}</h1><p class="muted">📍 ${place(cook)}</p>${chips(cook.tags)}<p>${esc(cook.bio)}</p><p>🕒 Ramassage : <b>${hours(cook)}</b></p></div></section>
 ${alert(error)}${dishes.length ? `<form method="post" action="/cuisinier/${cook.id}/commander" class="order-layout"><div>
-${dishes.map(d => `<article class="card dish">${img(d.photo_id, d.name)}<div class="grow"><h3>${esc(d.name)}</h3><p class="muted">${esc(d.description)}</p>${chips(d.ingredients)}<b>${money(d.price_cents)}</b></div>
+${dishes.map(d => `<article class="card dish">${img(d.photo_id, d.name)}<div class="grow"><h3>${esc(d.name)}</h3><p class="muted">${esc(d.description)}</p>${chips(d.ingredients)}${allergenLine(d)}<b>${money(d.price_cents)}</b>${d.daily_qty ? `<p class="muted small">${d.left ? `Reste ${d.left}` : 'Épuisé'} pour le ${new Date(`${day}T12:00Z`).toLocaleDateString('fr-CA', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' })} · ${d.daily_qty} par jour</p>` : ''}</div>
 <div class="qty"><button type="button" data-step="-1" aria-label="Retirer un ${esc(d.name)}">−</button><input type="number" name="qty_${d.id}" min="0" max="20" value="0" data-price="${Number(d.price_cents)}" aria-label="Quantité : ${esc(d.name)}"><button type="button" data-step="1" aria-label="Ajouter un ${esc(d.name)}">+</button></div></article>`).join('')}</div>
 <aside class="card pad summary"><h2>Votre commande</h2><p class="total">Total : <b id="total">0,00 $</b></p>
 ${user ? `${input('Téléphone', 'phone', user.phone, 'type="tel" required maxlength="30"')}${input('Ramassage (heure de Montréal)', 'pickup_at', '', `type="datetime-local" required min="${minPickup}"`)}
@@ -52,18 +56,18 @@ ${reviews.length ? `<h2>Avis de clients</h2><div class="grid">${reviews.map(r =>
 
 const items = o => `<ul class="items">${o.items.map(i => `<li><span>${i.qty} × ${esc(i.name)}</span><span>${money(i.price_cents * i.qty)}</span></li>`).join('')}<li><b>Total</b><b>${money(o.total_cents)}</b></li></ul>`;
 
-export const order = ({ order: o, report, review, mine, user, path, testEnv }) => layout({ user, path, testEnv, title: `Commande n° ${o.id}`, refresh: ['new', 'accepted'].includes(o.status) ? 30 : 0, body: `
-<div class="narrow card pad"><h1>Commande n° ${o.id}</h1><p>${esc(o.cook_name)} ${badge(o.status)}</p>
-${o.status !== 'refused' ? `<ol class="steps">${['new', 'accepted', 'ready', 'done'].map((s, i) => `<li class="${i <= ['new', 'accepted', 'ready', 'done'].indexOf(o.status) ? 'on' : ''}">${['Envoyée', 'Acceptée', 'Prête', 'Remise'][i]}</li>`).join('')}</ol>` : '<p class="alert error">Le cuisinier ne peut pas préparer cette commande. Ne payez rien.</p>'}
+export const order = ({ order: o, report, review, mine, canCancel, user, path, testEnv }) => layout({ user, path, testEnv, title: `Commande n° ${o.id}`, refresh: ['new', 'accepted'].includes(o.status) ? 30 : 0, body: `
+<div class="narrow card pad"><h1>Commande n° ${o.id}</h1><p>${esc(o.cook_name)} ${badge(o.status, o.cancelled_by)}</p>
+${o.status !== 'refused' ? `<ol class="steps">${['new', 'accepted', 'ready', 'done'].map((s, i) => `<li class="${i <= ['new', 'accepted', 'ready', 'done'].indexOf(o.status) ? 'on' : ''}">${['Envoyée', 'Acceptée', 'Prête', 'Remise'][i]}</li>`).join('')}</ol>` : `<p class="alert error">${o.cancelled_by ? `Commande annulée par ${{ client: 'le client', cuisinier: 'le cuisinier', admin: 'l’administration' }[o.cancelled_by]}${o.cancel_reason ? ` : ${esc(o.cancel_reason)}` : ''}. Ne payez rien. Si vous avez déjà payé, le cuisinier doit vous rembourser.` : 'Le cuisinier ne peut pas préparer cette commande. Ne payez rien.'}</p>`}
 ${items(o)}<p>🕒 Ramassage : <b>${when(o.pickup_at)}</b></p>
 ${['accepted', 'ready', 'done'].includes(o.status) ? `<p>📍 <b>${esc(o.pickup_address)}, ${esc(o.city)}</b></p><p>💵 ${o.interac ? `Virement Interac à <b>${esc(o.interac)}</b> ou ` : ''}paiement au ramassage.</p>`
   : o.status === 'new' ? '<p class="alert">En attente du cuisinier. La page se met à jour toute seule.</p>' : ''}
-${mine && o.status === 'new' ? post(`/commande/${o.public_token}/annuler`, 'Annuler ma commande', 'ghost') : ''}
+${canCancel ? `<form method="post" action="/commande/${esc(o.public_token)}/annuler">${o.status === 'accepted' ? input('Raison (facultatif)', 'reason', '', 'maxlength="300"') : ''}<button class="btn ghost">Annuler ma commande</button></form>` : ''}
 ${mine && o.status === 'done' ? (review ? `<p>Votre avis : ${'★'.repeat(review.rating)}</p>` : `<form method="post" action="/commande/${esc(o.public_token)}/avis"><h2>Votre avis</h2><label>Note<select name="rating" required><option value="">Choisir…</option>${[5, 4, 3, 2, 1].map(n => `<option value="${n}">${'★'.repeat(n)}</option>`).join('')}</select></label><label>Commentaire<textarea name="comment" maxlength="500" rows="2"></textarea></label><button class="btn">Publier</button></form>`) : ''}
-${mine && ['accepted', 'ready', 'done'].includes(o.status) ? (report ? `<p class="alert">Signalement ${report.status === 'open' ? 'en cours de traitement' : `fermé : ${esc(report.resolution)}`}.</p>` : `<details><summary>Signaler un problème ou demander un remboursement</summary><form method="post" action="/commande/${esc(o.public_token)}/signaler"><label>Type<select name="kind"><option value="sante">Santé ou salubrité</option><option value="non_remis">Commande non remise</option><option value="remboursement">Demande de remboursement</option><option value="autre">Autre</option></select></label><label>Que s’est-il passé ?<textarea name="details" required maxlength="1000" rows="3"></textarea></label><p class="muted small">Malaise ou symptômes graves : appelez le 811 ou le 911.</p><button class="btn">Envoyer</button></form></details>`) : ''}</div>` });
+${mine && (['accepted', 'ready', 'done'].includes(o.status) || o.cancelled_by === 'cuisinier') ? (report ? `<p class="alert">Signalement ${report.status === 'open' ? 'en cours de traitement' : `fermé : ${esc(report.resolution)}`}.</p>` : `<details><summary>Signaler un problème ou demander un remboursement</summary><form method="post" action="/commande/${esc(o.public_token)}/signaler"><label>Type<select name="kind"><option value="sante">Santé ou salubrité</option><option value="non_remis">Commande non remise</option><option value="remboursement">Demande de remboursement</option><option value="autre">Autre</option></select></label><label>Que s’est-il passé ?<textarea name="details" required maxlength="1000" rows="3"></textarea></label><p class="muted small">Malaise ou symptômes graves : appelez le 811 ou le 911.</p><button class="btn">Envoyer</button></form></details>`) : ''}</div>` });
 
 export const myOrders = ({ orders, user, path, testEnv }) => layout({ user, path, testEnv, title: 'Mes commandes', body: `<h1>Mes commandes</h1>
-${orders.length ? `<div class="grid">${orders.map(o => `<a class="card pad" href="/commande/${esc(o.public_token)}"><p>${badge(o.status)}</p><h3>${esc(o.cook_name)}</h3><p class="muted">${when(o.pickup_at)}</p>
+${orders.length ? `<div class="grid">${orders.map(o => `<a class="card pad" href="/commande/${esc(o.public_token)}"><p>${badge(o.status, o.cancelled_by)}</p><h3>${esc(o.cook_name)}</h3><p class="muted">${when(o.pickup_at)}</p>
 <p>${o.items.map(i => `${i.qty} × ${esc(i.name)}`).join(', ')}</p><b>${money(o.total_cents)}</b></a>`).join('')}</div>` : empty('Vous n’avez pas encore commandé.', '<a class="btn" href="/">Explorer les cuisiniers</a>')}` });
 
 export const login = ({ next, error, email, user, path, testEnv }) => layout({ user, path, testEnv, title: 'Connexion', body: `<div class="narrow card pad"><h1>Connexion</h1>${alert(error)}
@@ -93,10 +97,11 @@ const review = cook => (!cook.active ? '<p class="alert error">Votre profil est 
   : cook.approved ? '' : '<p class="alert">⏳ Profil en cours de vérification. Ajoutez vos plats en attendant.</p>');
 
 export const kitchenOrders = ({ cook, stats, orders, user, path, testEnv }) => {
-  const card = o => `<article class="card pad"><div class="head"><b>n° ${o.id}</b>${badge(o.status)}</div><p>🕒 <b>${when(o.pickup_at)}</b><br>${esc(o.customer_name)} · <a href="tel:${esc(o.customer_phone)}">${esc(o.customer_phone)}</a></p>
+  const card = o => `<article class="card pad"><div class="head"><b>n° ${o.id}</b>${badge(o.status, o.cancelled_by)}</div><p>🕒 <b>${when(o.pickup_at)}</b><br>${esc(o.customer_name)} · <a href="tel:${esc(o.customer_phone)}">${esc(o.customer_phone)}</a></p>
 ${o.note ? `<p class="alert">${esc(o.note)}</p>` : ''}${items(o)}
 ${o.status === 'new' ? post(`/cuisine/commande/${o.id}/accepted`, 'Accepter') + post(`/cuisine/commande/${o.id}/refused`, 'Refuser', 'ghost') : ''}
-${o.status === 'accepted' ? post(`/cuisine/commande/${o.id}/ready`, 'Marquer prête') : ''}${o.status === 'ready' ? post(`/cuisine/commande/${o.id}/done`, 'Marquer remise') : ''}</article>`;
+${o.status === 'accepted' ? post(`/cuisine/commande/${o.id}/ready`, 'Marquer prête') : ''}${o.status === 'ready' ? post(`/cuisine/commande/${o.id}/done`, 'Marquer remise') : ''}
+${['accepted', 'ready'].includes(o.status) ? `<details><summary>Annuler cette commande</summary><form method="post" action="/cuisine/commande/${o.id}/annuler">${input('Raison envoyée au client', 'reason', '', 'required maxlength="300"')}<button class="btn ghost">Confirmer l’annulation</button></form></details>` : ''}${o.cancel_reason ? `<p class="muted">Raison : ${esc(o.cancel_reason)}</p>` : ''}</article>`;
   const group = (title, statuses, none) => { const l = orders.filter(o => statuses.includes(o.status)); return `<h2>${title} (${l.length})</h2>${l.length ? `<div class="grid">${l.map(card).join('')}</div>` : `<p class="muted">${none}</p>`}`; };
   return layout({ user, path, testEnv, title: 'Tableau de bord', refresh: 60, body: `<h1>Bonjour, ${esc(cook.name)}</h1>${review(cook)}${cook.review_note && !cook.approved ? `<p class="alert error">À corriger : ${esc(cook.review_note)}</p>` : ''}
 ${cook.paused ? '<p class="alert">Commandes en pause : vous n’apparaissez pas sur le site.</p>' : ''}${post('/cuisine/pause', cook.paused ? 'Reprendre les commandes' : 'Mettre en pause', 'ghost')}
@@ -110,22 +115,31 @@ export const kitchenDishes = ({ cook, dishes, editing, error, user, path, testEn
   const chosen = d.ingredients || [];
   const options = [...new Set([...INGREDIENTS, ...dishes.flatMap(x => x.ingredients)])].sort((a, b) => a.localeCompare(b, 'fr'));
   return layout({ user, path, testEnv, title: 'Mes plats', body: `<h1>Mes plats</h1>${review(cook)}${alert(error)}<div class="order-layout"><div>
-${dishes.length ? dishes.map(x => `<article class="card dish">${img(x.photo_id, x.name)}<div class="grow"><h3>${esc(x.name)} ${x.available ? '' : '<span class="badge">Masqué</span>'}</h3><b>${money(x.price_cents)}</b>${chips(x.ingredients)}
+${dishes.length ? dishes.map(x => `<article class="card dish">${img(x.photo_id, x.name)}<div class="grow"><h3>${esc(x.name)} ${x.available ? '' : '<span class="badge">Masqué</span>'}</h3><b>${money(x.price_cents)}</b>${chips(x.ingredients)}${allergenLine(x)}${x.daily_qty ? `<p class="muted small">${x.daily_qty} portions par jour</p>` : ''}
 <a class="btn ghost" href="/cuisine/plats?modifier=${x.id}#form">Modifier</a> ${post(`/cuisine/plats/${x.id}/visibilite`, x.available ? 'Masquer' : 'Afficher', 'ghost')}</div></article>`).join('') : empty('Ajoutez votre premier plat.')}</div>
 <form id="form" class="card pad summary" method="post" enctype="multipart/form-data" action="/cuisine/plats${editing ? `/${d.id}` : ''}"><h2>${editing ? 'Modifier le plat' : 'Nouveau plat'}</h2>
 ${input('Nom', 'name', d.name, 'required maxlength="80"')}${input('Prix ($)', 'price', d.price_cents ? (d.price_cents / 100).toFixed(2) : '', 'type="number" step="0.01" min="1" max="500" required')}
-<label>Description<textarea name="description" maxlength="300" rows="2">${esc(d.description)}</textarea></label>${photoField(editing ? 'Remplacer la photo' : 'Photo')}
-<fieldset><legend>Ingrédients et allergènes</legend><select id="ingredient-list" aria-label="Choisir un ingrédient"><option value="">Choisir dans la liste…</option>${options.map(i => `<option>${esc(i)}</option>`).join('')}</select>
+${input('Portions par jour (vide = sans limite)', 'daily_qty', d.daily_qty, 'type="number" min="1" max="500" step="1"')}<label>Description<textarea name="description" maxlength="300" rows="2">${esc(d.description)}</textarea></label>${photoField(editing ? 'Remplacer la photo' : 'Photo')}
+<fieldset><legend>Ingrédients</legend><select id="ingredient-list" aria-label="Choisir un ingrédient"><option value="">Choisir dans la liste…</option>${options.map(i => `<option>${esc(i)}</option>`).join('')}</select>
 <div class="add"><input id="ingredient-new" maxlength="40" placeholder="Autre ingrédient" aria-label="Autre ingrédient"><button type="button" class="btn ghost" id="ingredient-add">Ajouter</button></div>
 <p class="chips" id="ingredients">${chosen.map(i => `<span>${esc(i)}<input type="hidden" name="ingredients" value="${esc(i)}"><button type="button" aria-label="Retirer ${esc(i)}">×</button></span>`).join('')}</p></fieldset>
+<fieldset><legend>Allergènes (obligatoire)</legend><div class="pick">${ALLERGENS.map(a => `<label><input type="checkbox" name="allergens" value="${a}" ${d.allergens?.includes(a) ? 'checked' : ''}><span>${a}</span></label>`).join('')}</div>
+<label><input type="checkbox" name="no_allergen" value="oui" ${d.allergens_declared && !d.allergens.length ? 'checked' : ''}> Aucun de ces allergènes</label></fieldset>
 <button class="btn wide">${editing ? 'Enregistrer' : 'Ajouter le plat'}</button>${editing ? '<a href="/cuisine/plats">Annuler</a>' : ''}</form></div>` });
 };
 
 export const kitchenProfile = ({ cook, values, error, saved, user, path, testEnv }) => layout({ user, path, testEnv, title: 'Mon profil', body: `<div class="narrow card pad"><h1>Mon profil</h1>${review(cook)}${alert(error)}${saved ? '<p class="alert ok">Profil enregistré.</p>' : ''}
 <form method="post" action="/cuisine/profil" enctype="multipart/form-data">${img(cook.photo_id, cook.name, 'avatar')}${photoField('Photo de profil')}<label>Photo de votre permis (visible par l’administration seulement)<input type="file" name="permit_doc" accept="image/jpeg,image/png,image/webp"></label>${cook.permit_doc_id ? '<p class="muted small">✅ Document reçu.</p>' : ''}${profileFields(values)}
-<p class="muted small">Changer l’adresse, le permis ou la formation demande une nouvelle vérification.</p><button class="btn wide">Enregistrer</button></form></div>` });
+<p class="muted small">Changer l’adresse, le permis ou la formation demande une nouvelle vérification.</p><button class="btn wide">Enregistrer</button></form>
+<form method="post" action="/cuisine/horaires"><h2>Jours et heures de ramassage</h2><div class="pick">${[1, 2, 3, 4, 5, 6, 0].map(n => `<label><input type="checkbox" name="days" value="${n}" ${cook.pickup_days.includes(n) ? 'checked' : ''}><span>${DAYS[n]}</span></label>`).join('')}</div>
+<div class="two">${input('De', 'from', cook.pickup_from, 'type="time" required')}${input('À', 'to', cook.pickup_to, 'type="time" required')}</div><button class="btn wide">Enregistrer les horaires</button></form></div>` });
 
-export const admin = ({ cooks, orders, stats, reports = [], log = [], user, path, testEnv }) => layout({ user, path, testEnv, title: 'Administration', body: `<h1>Administration</h1>
+export const account = ({ error, saved, user, path, testEnv }) => layout({ user, path, testEnv, title: 'Mon compte', body: `<div class="narrow card pad"><h1>Mon compte</h1>${alert(error)}${saved ? '<p class="alert ok">Enregistré.</p>' : ''}<p class="muted">${esc(user.email)}</p>
+<form method="post" action="/compte">${input('Nom', 'name', user.name, 'required maxlength="80"')}${input('Téléphone', 'phone', user.phone, 'type="tel" required maxlength="30"')}<button class="btn wide">Enregistrer</button></form>
+<h2>Changer le mot de passe</h2><form method="post" action="/compte/mot-de-passe">${input('Mot de passe actuel', 'current', '', 'type="password" required autocomplete="current-password"')}${input('Nouveau mot de passe (8 caractères ou plus)', 'password', '', 'type="password" minlength="8" required autocomplete="new-password"')}<button class="btn wide">Changer</button></form>
+<details><summary>Supprimer mon compte</summary><p>Vos renseignements personnels sont effacés. Cette action est définitive.</p><form method="post" action="/compte/supprimer">${input('Mot de passe actuel', 'current', '', 'type="password" required autocomplete="current-password"')}<button class="btn ghost">Supprimer définitivement</button></form></details></div>` });
+
+export const admin = ({ cooks, orders, stats, reports = [], log = [], clients = [], user, path, testEnv }) => layout({ user, path, testEnv, title: 'Administration', body: `<h1>Administration</h1>
 <div class="stats">${stat(cooks.filter(c => !c.approved).length, 'à vérifier')}${stat(cooks.filter(c => c.approved && c.active).length, 'cuisiniers en ligne')}${stat(stats.clients, 'clients')}${stat(stats.orders, 'commandes')}${stat(money(stats.sales), 'ventes remises')}</div>
 <h2>Signalements</h2>${reports.length ? `<div class="grid">${reports.map(r => `<article class="card pad"><p><span class="badge ${r.status === 'open' ? 'refused' : ''}">${r.status === 'open' ? 'Ouvert' : 'Fermé'}</span> <b>${esc({ sante: 'Santé ou salubrité', non_remis: 'Non remise', remboursement: 'Remboursement', autre: 'Autre' }[r.kind] || r.kind)}</b></p><p>Commande n° ${r.order_id} · ${esc(r.cook_name)} · ${money(r.total_cents)}<br>${esc(r.customer_name)} · ${esc(r.customer_phone)}</p><p>${esc(r.details)}</p>
 ${r.status === 'open' ? `<form method="post" action="/admin/signalement/${r.id}">${input('Décision (remboursement, suspension…)', 'resolution', '', 'required maxlength="500"')}<button class="btn">Fermer</button></form>${post(`/admin/cuisinier/${r.cook_id}/toggle`, 'Activer / désactiver le cuisinier', 'ghost')}` : `<p>Décision : ${esc(r.resolution)}</p>`}</article>`).join('')}</div>` : '<p class="muted">Aucun signalement.</p>'}
@@ -134,9 +148,10 @@ ${r.status === 'open' ? `<form method="post" action="/admin/signalement/${r.id}"
 <p>Expire : ${esc(c.permit_expires || 'non indiqué')}<br>Formation : ${esc(c.training || 'non indiquée')}</p>${c.permit_doc_id ? `<p><a href="/admin/document/${c.id}" target="_blank">Voir le permis</a></p>` : ''}
 ${c.approved ? '' : `<form method="post" action="/admin/cuisinier/${c.id}/approuver">${[['check_permit', 'Permis vérifié auprès du MAPAQ'], ['check_training', 'Formation vérifiée'], ['check_identity', 'Identité vérifiée (appel vidéo ou visite)']].map(([n, l]) => `<label><input type="checkbox" name="${n}" value="oui" required> ${l}</label>`).join('')}${input('Notes (date de visite, constats)', 'note', c.review_note, 'maxlength="500"')}<button class="btn">Approuver</button></form>
 <form method="post" action="/admin/cuisinier/${c.id}/corriger">${input('À corriger', 'note', '', 'required maxlength="500"')}<button class="btn ghost">Demander une correction</button></form>`}${post(`/admin/cuisinier/${c.id}/toggle`, c.active ? 'Désactiver' : 'Réactiver', 'ghost')}</article>`).join('')}</div>` : empty('Aucune inscription.')}
+<h2>Clients</h2><div class="card pad">${clients.length ? clients.map(c => `<div class="line"><span>${esc(c.name)} · ${esc(c.email)} · ${esc(c.phone)}<br>${c.orders} commande(s), ${c.cancelled} annulée(s) par le client ${c.blocked ? '<span class="badge refused">Bloqué</span>' : ''}</span>${post(`/admin/client/${c.id}/blocage`, c.blocked ? 'Débloquer' : 'Bloquer', 'ghost')}</div>`).join('') : 'Aucun client.'}</div>
 <h2>Mot de passe oublié d’un utilisateur</h2><form method="post" action="/admin/reinitialisation" class="card pad">${input('Courriel du compte', 'email', '', 'type="email" required')}<button class="btn">Créer un lien</button></form>
 <h2>Journal des actions</h2><div class="card pad">${log.length ? log.map(l => `<div class="line"><span>${esc(l.action)} · ${esc(l.target)}</span><span>${new Date(l.created_at).toLocaleString('fr-CA', { timeZone: 'America/Montreal' })}</span></div>`).join('') : 'Vide.'}</div>
-<h2>Commandes récentes</h2><div class="card pad">${orders.length ? orders.map(o => `<div class="line"><span>n° ${o.id} · ${esc(o.cook_name)} · ${when(o.pickup_at)}</span><span>${money(o.total_cents)} ${badge(o.status)}</span></div>`).join('') : 'Aucune commande.'}</div>` });
+<h2>Commandes récentes</h2><div class="card pad">${orders.length ? orders.map(o => `<div class="line"><span>n° ${o.id} · ${esc(o.cook_name)} · ${when(o.pickup_at)}</span><span>${money(o.total_cents)} ${badge(o.status, o.cancelled_by)}</span></div>`).join('') : 'Aucune commande.'}</div>` });
 
 export const message = ({ title, text, user, path, testEnv }) => layout({ user, path, testEnv, title, body: `<div class="narrow card pad"><h1>${esc(title)}</h1><p>${esc(text)}</p><a class="btn" href="/">Accueil</a></div>` });
 

@@ -5,7 +5,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { createApp } from '../src/app.js';
 
 const schema = fs.readFileSync('schema.sql', 'utf8');
-const config = { baseUrl: 'http://127.0.0.1:4321', adminPassword: 'mot-de-passe-test', ordersPerHour: 5, leadHours: 3, timeZone: 'America/Montreal' };
+const config = { baseUrl: 'http://127.0.0.1:4321', adminPassword: 'mot-de-passe-test', ordersPerHour: 50, leadHours: 3, timeZone: 'America/Montreal' };
 
 test('mise à jour depuis la version 1 sans perte de données', async () => {
   const db = new PGlite();
@@ -48,7 +48,7 @@ test('parcours complet des trois rôles', async () => {
     assert.ok(!(await client('/')).text.includes('Chez'), 'invisible avant vérification');
 
     const dish = new FormData();
-    for (const [k, v] of [['name', 'Thiéb'], ['price', '18,50'], ['ingredients', 'Riz'], ['ingredients', 'Poisson'], ['ingredients', 'Guedj']]) dish.append(k, v);
+    for (const [k, v] of [['name', 'Thiéb'], ['price', '18,50'], ['ingredients', 'Riz'], ['ingredients', 'Poisson'], ['ingredients', 'Guedj'], ['allergens', 'Poisson']]) dish.append(k, v);
     dish.append('photo', new Blob([Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')]), 'a.png');
     assert.equal((await cook('/cuisine/plats', dish)).to, '/cuisine/plats');
     const saved = await row('SELECT * FROM dishes');
@@ -68,7 +68,7 @@ test('parcours complet des trois rôles', async () => {
 
     assert.ok((await client('/cuisinier/1/commander', { qty_1: '2' })).to.startsWith('/connexion'));
     assert.equal((await client('/inscription', { role: 'client', name: 'Jean', email: 'jean@x.ca', phone: '438', password: 'secret-456', terms: 'oui', suite: '//mal.example' })).to, '/');
-    const order = { qty_1: '2', phone: '438', pickup_at: new Date(Date.now() + 2 * 86400e3).toISOString().slice(0, 16) };
+    const order = { qty_1: '2', phone: '438', pickup_at: `${new Date(Date.now() + 2 * 86400e3).toISOString().slice(0, 10)}T12:00` };
     const placed = await client('/cuisinier/1/commander', order);
     assert.equal((await row('SELECT total_cents FROM orders')).total_cents, 3700);
     assert.ok(!(await client(placed.to)).text.includes('rue Secrète'));
@@ -116,6 +116,52 @@ test('parcours complet des trois rôles', async () => {
     for (const p of ['/', '/cuisine/plats?modifier=1', '/cuisine/profil']) assert.equal((await cook(p)).status, 200, p);
     assert.equal((await admin('/admin')).status, 200);
 
+    // ----- Horaires, quantités, annulations, allergènes, blocage, compte -----
+    await db.query("UPDATE orders SET status='refused'");
+    const day = order.pickup_at.slice(0, 10), weekday = new Date(`${day}T12:00Z`).getUTCDay();
+    await cook('/cuisine/horaires', [['days', String((weekday + 1) % 7)], ['from', '11:00'], ['to', '18:00']]);
+    assert.equal((await client('/cuisinier/1/commander', order)).status, 400, 'jour fermé');
+    await cook('/cuisine/horaires', [['days', String(weekday)], ['from', '11:00'], ['to', '18:00']]);
+    assert.equal((await client('/cuisinier/1/commander', { ...order, pickup_at: `${day}T03:00` })).status, 400, '3 h du matin refusé');
+    assert.equal((await cook('/cuisine/horaires', { days: '1', from: '18:00', to: '11:00' })).status, 400);
+
+    const noAllergen = new FormData(); noAllergen.append('name', 'Riz'); noAllergen.append('price', '5');
+    assert.equal((await cook('/cuisine/plats', noAllergen)).status, 400, 'allergènes obligatoires');
+    const limited = new FormData();
+    for (const [k, v] of [['name', 'Thiéb'], ['price', '18'], ['allergens', 'Poisson'], ['daily_qty', '3']]) limited.append(k, v);
+    await cook('/cuisine/plats/1', limited);
+    assert.ok((await client('/cuisinier/1')).text.includes('Allergènes : Poisson'));
+    const first = await client('/cuisinier/1/commander', order);
+    assert.equal(first.status, 303, first.text.match(/alert error[^>]*>([^<]*)/)?.[1]);
+    const tooMany = await client('/cuisinier/1/commander', order);
+    assert.equal(tooMany.status, 400);
+    assert.ok(tooMany.text.includes('il reste 1 portion'));
+    await client(`${first.to}/annuler`, {});
+    const second = await client('/cuisinier/1/commander', order);
+    assert.equal(second.status, 303, 'une annulation libère les portions');
+
+    const secondId = (await row("SELECT id FROM orders WHERE status='new'")).id;
+    await cook(`/cuisine/commande/${secondId}/accepted`, {});
+    assert.equal((await cook(`/cuisine/commande/${secondId}/annuler`, {})).status, 400, 'raison obligatoire');
+    sent.length = 0;
+    await cook(`/cuisine/commande/${secondId}/annuler`, { reason: 'Frigo en panne' });
+    assert.ok((await client(second.to)).text.includes('Frigo en panne'));
+    assert.equal(sent[0].to, 'jean@x.ca');
+    const third = await client('/cuisinier/1/commander', order);
+    await cook(`/cuisine/commande/${(await row("SELECT id FROM orders WHERE status='new'")).id}/accepted`, {});
+    await client(`${third.to}/annuler`, {});
+    assert.equal((await row('SELECT cancelled_by FROM orders ORDER BY id DESC LIMIT 1')).cancelled_by, 'client');
+
+    const jean = (await row("SELECT id FROM users WHERE email='jean@x.ca'")).id;
+    assert.equal((await client(`/admin/client/${jean}/blocage`, {})).status, 403);
+    await admin(`/admin/client/${jean}/blocage`, {});
+    assert.equal((await client('/cuisinier/1/commander', order)).status, 400, 'client bloqué');
+    await admin(`/admin/client/${jean}/blocage`, {});
+
+    await client('/compte', { name: 'Jean T', phone: '450' });
+    assert.equal((await row(`SELECT name FROM users WHERE id=${jean}`)).name, 'Jean T');
+    assert.equal((await client('/compte/mot-de-passe', { current: 'faux', password: 'autre-mdp-1' })).status, 400);
+
     for (const p of ['/conditions', '/confidentialite']) assert.equal((await other(p)).status, 200);
     assert.equal((await other('/inscription', { role: 'client', name: 'N', email: 'n@x.ca', phone: '1', password: 'secret-789' })).status, 400, 'conditions obligatoires');
 
@@ -134,5 +180,18 @@ test('parcours complet des trois rôles', async () => {
     await client('/deconnexion', {});
     assert.equal((await client('/mes-commandes')).status, 303);
     assert.equal((await client('/connexion', { email: 'JEAN@x.ca', password: 'nouveau-mdp-1' })).to, '/');
+    assert.equal((await client('/compte/mot-de-passe', { current: 'nouveau-mdp-1', password: 'encore-mdp-2' })).to, '/compte?ok=1');
+    assert.equal((await client('/compte/supprimer', { current: 'faux' })).status, 400);
+    await db.query("UPDATE orders SET status='new' WHERE id=1");
+    assert.equal((await client('/compte/supprimer', { current: 'encore-mdp-2' })).status, 400, 'signalement ou commande en cours bloque');
+    await db.query("UPDATE orders SET status='done' WHERE status IN ('new','accepted','ready')");
+    await db.query("UPDATE reports SET status='closed'");
+    assert.equal((await client('/compte/supprimer', { current: 'encore-mdp-2' })).status, 200);
+    assert.deepEqual(await row(`SELECT name, phone, email FROM users WHERE id=${jean}`), { name: 'Compte supprimé', phone: '', email: `supprime-${jean}@invalide` });
+    assert.equal((await client('/connexion', { email: 'jean@x.ca', password: 'encore-mdp-2' })).status, 400);
+    await cook('/connexion', { email: 'awa@x.ca', password: 'secret-123' });
+    assert.equal((await cook('/compte/supprimer', { current: 'secret-123' })).status, 200);
+    assert.equal((await client('/cuisinier/1')).status, 404);
+    assert.equal((await admin('/admin')).status, 200);
   } finally { server.close(); await db.close(); }
 });
