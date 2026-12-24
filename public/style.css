@@ -1,0 +1,11 @@
+*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui,sans-serif;background:#fffaf4;color:#2b211c}
+header{padding:14px 20px;background:#b4421f}header a{color:#fff;font-weight:700;text-decoration:none;font-size:20px}
+main{max-width:720px;margin:auto;padding:20px}h1{line-height:1.2}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+.card{display:block;background:#fff;border:1px solid #eadfd3;border-radius:12px;padding:14px;margin:10px 0;color:inherit;text-decoration:none;overflow-wrap:anywhere}
+.row{display:flex;justify-content:space-between;align-items:center;gap:12px;border-bottom:1px solid #eadfd3;padding:12px 0}
+label{display:block;margin:10px 0}input,select{width:100%;padding:10px;border:1px solid #cbbcae;border-radius:8px;font:inherit}
+input[type=number][name^=qty_]{width:80px}.search{display:flex;gap:8px;flex-wrap:wrap}.search>*{flex:1;min-width:140px}
+button{background:#b4421f;color:#fff;border:0;border-radius:8px;padding:11px 18px;font:inherit;font-weight:600;cursor:pointer}
+button.alt{background:#6b5a50}.inline{display:inline-block;margin:6px 0}.check{display:inline;margin-right:8px}.check input{width:auto}
+.error{background:#fde4e1;padding:10px;border-radius:8px}.badge{display:inline-block;background:#f3e3d3;padding:4px 12px;border-radius:99px;font-weight:600}

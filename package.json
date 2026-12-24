@@ -1,31 +1,24 @@
 {
-  "name": "homeplate",
-  "version": "0.1.0",
-  "private": true,
+  "name": "platsmaison",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "lint": "eslint"
+    "test": "node --test",
+    "start": "node src/server.js"
   },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
   "dependencies": {
-    "@prisma/client": "^7.9.1",
-    "bcryptjs": "^3.0.3",
-    "lucide-react": "^1.28.0",
-    "next": "16.2.12",
-    "next-auth": "^5.0.0-beta.32",
-    "react": "19.2.4",
-    "react-dom": "19.2.4",
-    "zod": "^4.4.3"
+    "express": "^4.22.3",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
-    "@types/bcryptjs": "^2.4.6",
-    "@types/node": "^20",
-    "@types/react": "^19",
-    "@types/react-dom": "^19",
-    "eslint": "^9",
-    "eslint-config-next": "16.2.12",
-    "prisma": "^7.9.1",
-    "typescript": "^5"
+    "@electric-sql/pglite": "^0.6.4"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22"
   }
 }

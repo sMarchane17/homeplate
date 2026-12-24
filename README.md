@@ -1,124 +1,31 @@
-# HomePlate 🍽️
+# Plats Maison
 
-> Des plats faits maison, livrés chez vous / Homemade dishes, delivered to you.
+Précommande de plats auprès de cuisiniers indépendants, avec ramassage.
 
-HomePlate is a marketplace connecting home cooks with people craving authentic, homemade meals. Think of it as Uber Eats, but for individual home chefs! 
+## Paiement
+Le client paie le cuisinier directement (Interac ou au ramassage). L'application ne manipule pas d'argent.
 
-## 📸 Screenshots
+## Mise en ligne
+1. Créer une base PostgreSQL (ex. Neon) et copier son adresse de connexion.
+2. Sur Render, « New > Blueprint », choisir ce dépôt, puis saisir `DATABASE_URL` et `ADMIN_PASSWORD`.
+3. Avec un domaine personnalisé, ajouter `BASE_URL=https://votre-domaine`.
 
-*(Add screenshots here)*
-- Landing Page
-- Login Page
-- Role Selection
-- Cook Dashboard
+La localisation du client exige HTTPS (fourni par Render).
 
-## 🚀 Tech Stack
+## Essai
+1. Sur `/admin` (nom d'utilisateur libre), ajouter un cuisinier. Pour la position : clic droit sur Google Maps, copier les coordonnées.
+2. Lui envoyer son lien privé ; il ajoute ses plats.
+3. Commander depuis l'accueil, puis accepter la commande avec le lien du cuisinier.
 
-- **Framework**: Next.js 15 (App Router)
-- **Language**: TypeScript
-- **Styling**: CSS Modules (Premium Dark Theme, Glassmorphism)
-- **Database**: PostgreSQL (via Prisma ORM)
-- **Auth**: NextAuth.js (planned)
+## En local
+`npm install`, copier `.env.example` vers `.env`, puis `node --env-file=.env src/server.js`.
+Il faut un PostgreSQL (local ou Neon). Tests : `npm test`.
 
-## 📦 Prerequisites
+## Avant le vrai lancement
+- Vérifier le permis de chaque cuisinier et obtenir son accord pour publier son profil.
+- Publier les conditions d'utilisation, la politique de confidentialité et un contact.
+- Configurer les courriels (Resend) : sinon le cuisinier doit consulter son lien pour voir les commandes.
 
-- Node.js (v18+)
-- PostgreSQL installed and running
-- Git
-
-## 🛠️ Installation & Setup
-
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/yourusername/homeplate.git
-   cd homeplate
-   ```
-
-2. **Install dependencies**
-   ```bash
-   npm install
-   ```
-
-3. **Environment Setup**
-   Create a `.env` file in the root directory:
-   ```env
-   DATABASE_URL="postgresql://user:password@localhost:5432/homeplate"
-   NEXTAUTH_SECRET="your-secret-key"
-   NEXTAUTH_URL="http://localhost:3000"
-   ```
-
-4. **Database Setup**
-   ```bash
-   npx prisma generate
-   npx prisma db push
-   ```
-
-5. **Run the Development Server**
-   ```bash
-   npm run dev
-   ```
-   Open [http://localhost:3000](http://localhost:3000) in your browser.
-
-## 📂 Project Structure
-
-```
-src/
-├── app/
-│   ├── (auth)/          # Authentication routes (login, register)
-│   ├── globals.css      # Global styles and CSS variables
-│   ├── layout.tsx       # Root layout
-│   ├── page.tsx         # Landing page
-│   └── page.module.css  # Landing page styles
-├── components/          # Reusable UI components
-├── lib/                 # Utility functions and Prisma client
-└── types/               # TypeScript definitions
-```
-
-## ✨ Features
-
-**For Clients (Eaters):**
-- 📍 Location-based cook discovery
-- 🍔 Browse menus by cuisine type
-- 🛒 Order placement and pickup scheduling
-- ⭐ Rate and review cooks
-
-**For Cooks:**
-- 🧑‍🍳 Profile creation and management
-- 📋 Menu and dish management
-- 💰 Order tracking and fulfillment
-- 🕒 Flexible scheduling
-
-## 🗄️ Database Schema Overview (Planned)
-
-- `User`: Handles both cooks and clients
-- `Dish`: Menu items created by cooks
-- `Order`: Tracks purchases
-- `Review`: Feedback system
-
-## 🌐 Deployment
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme).
-
-1. Push code to GitHub
-2. Import project in Vercel
-3. Add environment variables
-4. Deploy!
-
-## 🛣️ Roadmap
-
-- [x] Landing Page & Auth UI
-- [ ] Database Schema & Prisma Setup
-- [ ] Authentication (NextAuth)
-- [ ] Cook & Client Dashboards
-- [ ] Checkout System (Stripe)
-- [ ] Real-time Notifications
-- [ ] Mobile App (React Native)
-- [ ] Delivery Support ("Coming Soon")
-
-## 🤝 Contributing
-
-Contributions are welcome! Please read our contributing guidelines before submitting PRs.
-
-## 📄 License
-
-This project is licensed under the MIT License - see the LICENSE file for details.
+## Limites de cette version
+Pas de paiement en ligne, de livraison, de photos ni de comptes clients. Le client n'est pas avisé par message :
+il consulte la page de sa commande.
